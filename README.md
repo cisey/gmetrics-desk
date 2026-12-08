@@ -1,57 +1,58 @@
 # GMetrics Desk
 
-Google Analytics 4 (GA4), Google Search Console ve Google AdSense verilerini tek masaüstü penceresinde toplayan, önceki dönemle karşılaştıran, tablolar halinde gösteren ve CSV / Markdown formatında dışa aktaran kişisel analiz aracıdır.
+**Dil / Language:** [Türkçe](#tr) | [English](#en)
 
-## Özellikler
+---
 
-- **GA4 Raporları**: Özet, temiz/şüpheli trafik ayrımı, sayfalar, giriş sayfaları, kanallar, kaynak/ortam, ülke/şehir, cihaz/tarayıcı/OS, günlük ve saatlik kırılımlar, olaylar ve GA4 reklam geliri.
-- **Search Console Raporları**: Özet, sorgular, sayfalar, sorgu+sayfa, ülke, cihaz ve günlük trend.
-- **AdSense Raporları**: Özet, site bazlı kırılım, günlük, ülke, platform ve reklam birimi. İsteğe bağlı olarak belirli bir AdSense sitesine göre filtrelenebilir.
-- **Birleşik Rapor (`AD+GA`)**: Temiz/şüpheli GA4 oturumlarını AdSense kazancıyla günlük olarak birleştirip 1000 temiz oturum başına kazancı hesaplar.
-- **Dışa Aktarma**:
-  - Tekil tablo için Türkçe Excel uyumlu (`;` ayraçlı, UTF-8 BOM) CSV kaydı.
-  - Tüm tabloları tek seferde yapay zeka araçlarına veya arşivlemeye uygun Markdown (`.md`) raporu olarak aktarma.
+<a id="tr"></a>
 
-## Gereksinimler
+## Türkçe
 
-- Python 3.9+ (Tkinter dahil standart kurulum)
-- `requirements.txt` içindeki Google API istemci kütüphaneleri
+Google Analytics 4 (GA4), Google Search Console ve Google AdSense verilerini tek masaüstü penceresinde toplayan, önceki dönemle karşılaştıran ve CSV / Markdown olarak dışa aktaran analiz aracı.
 
-## Kurulum
+Python 3.9+ ve Tkinter ile çalışır.
 
-1. **Google Cloud Console** üzerinden bir proje oluşturun ve şu API'leri etkinleştirin:
-   - Google Analytics Data API
-   - Google Analytics Admin API
-   - Google Search Console API
-   - AdSense Management API
-2. **OAuth 2.0 İstemcisi (Masaüstü Uygulaması / Desktop App)** oluşturup JSON dosyasını indirin ve proje köküne `client_secret.json` adıyla kaydedin.
-3. Bağımlılıkları kurun:
-   - Windows'ta `kur.bat` dosyasına çift tıklayabilir veya terminalde şu komutu çalıştırabilirsiniz:
-     ```bash
-     pip install -r requirements.txt
-     ```
-   - İzole ortam için isteğe bağlı olarak sanal ortam (`.venv`) kullanabilirsiniz:
-     ```bash
-     python -m venv .venv
-     .venv\Scripts\activate
-     pip install -r requirements.txt
-     ```
+### Özellikler
 
-## Çalıştırma
+- **GA4 Raporları** — Özet, temiz/şüpheli trafik ayrımı, sayfalar, giriş sayfaları, kanallar, kaynak/ortam, ülke/şehir, cihaz/tarayıcı/işletim sistemi, günlük ve saatlik kırılımlar, olaylar ve GA4 reklam geliri.
+- **Search Console Raporları** — Özet, sorgular, sayfalar, sorgu + sayfa, ülke, cihaz ve günlük trend.
+- **AdSense Raporları** — Özet, site bazlı kırılım, günlük, ülke, platform ve reklam birimi; isteğe bağlı olarak tek bir AdSense sitesine göre filtrelenebilir.
+- **Birleşik Rapor (`AD+GA`)** — Temiz ve şüpheli GA4 oturumlarını AdSense günlük kazancıyla birleştirip 1000 temiz oturum başına kazancı hesaplar.
+- **Dışa Aktarma** — Tekil tablo için Türkçe Excel uyumlu (`;` ayraçlı, UTF-8 BOM) CSV kaydı; tüm tabloları tek seferde yapay zeka araçlarına veya arşivlemeye uygun Markdown (`.md`) dosyasına aktarma.
 
-- **Windows (konsolsuz pencere)**: `analytics_analiz.pyw` dosyasına çift tıklayın.
-- **Tüm platformlar (Windows / macOS / Linux)**:
-  ```bash
-  python analytics_analiz.py
-  ```
+### Kurulum
 
-İlk çalıştırmada tarayıcı açılır ve Google hesabınızla okuma izinlerini onaylamanız istenir. Onay sonrasında `token.json` yerel klasöre kaydedilir.
+1. **Google Cloud Console** üzerinden bir proje oluşturun ve şu 4 API'yi etkinleştirin:
+   - `Google Analytics Data API`
+   - `Google Analytics Admin API`
+   - `Google Search Console API`
+   - `AdSense Management API`
+2. **OAuth 2.0 İstemcisi (Masaüstü Uygulaması / Desktop App)** oluşturup JSON dosyasını proje köküne `client_secret.json` adıyla kaydedin.
+3. Bağımlılıkları kurun (Windows'ta `kur.bat` dosyasına çift tıklayabilir veya isteğe bağlı `.venv` içinde çalıştırabilirsiniz):
 
-## Trafik Filtresi (`Direct / Unassigned`)
+```bash
+pip install -r requirements.txt
+```
 
-`Trafik` menüsü yalnızca GA4 tablolarını etkiler. Varsayılan olarak `Direct` ve `Unassigned` kanalları şüpheli/otomatik trafik ayrımı için kullanılır; bu kanallar doğrudan gelen gerçek ziyaretçileri ve uygulama içi tarayıcıları da içerebileceğinden bir **filtre önayarı** olarak düşünülmelidir.
+### Kullanım
 
-Hariç tutulacak kanalları değiştirmek isterseniz `ayarlar.json` dosyasına `excluded_channels` listesi ekleyebilirsiniz:
+Windows (konsolsuz pencere — `analytics_analiz.pyw` dosyasına çift tıklayın veya):
+
+```bash
+pythonw analytics_analiz.pyw
+```
+
+Tüm platformlar (Windows / macOS / Linux):
+
+```bash
+python analytics_analiz.py
+```
+
+İlk çalıştırmada tarayıcı açılır ve Google hesabınızla okuma izinlerini onaylamanız istenir; onay sonrasında `token.json` yerel klasöre kaydedilir.
+
+### Trafik filtresi
+
+`Trafik` menüsü yalnızca GA4 tablolarını etkiler (`Tümü`, `Temiz trafik`, `Direct / Unassigned`). Varsayılan `["Direct", "Unassigned"]` filtresi bir önayardır ve doğrudan gelen gerçek ziyaretçileri de kapsayabilir. Hariç tutulacak kanalları `ayarlar.json` üzerinden özelleştirebilirsiniz:
 
 ```json
 {
@@ -59,14 +60,84 @@ Hariç tutulacak kanalları değiştirmek isterseniz `ayarlar.json` dosyasına `
 }
 ```
 
-## Testler
+### Testler
 
-Birim testlerini çalıştırmak için:
+Çevrimdışı birim test paketini çalıştırmak için:
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-## Gizlilik ve Güvenlik Notu
+### Gizlilik ve güvenlik
 
-`client_secret.json`, `token.json`, `ayarlar.json` ve `ciktilar/` klasörü kimlik bilgilerinizi ve sitelerinize ait verileri içerir. Bu dosyaları **asla paylaşmayın ve Git deposuna eklemeyin** (`.gitignore` içinde otomatik olarak hariç tutulmaktadır).
+`client_secret.json`, `token.json`, `ayarlar.json` ve `ciktilar/` klasörü kimlik bilgilerinizi ve site verilerinizi içerir. Bu dosyaları paylaşmayın ve Git deposuna eklemeyin (`.gitignore` içinde otomatik olarak hariç tutulur).
+
+---
+
+<a id="en"></a>
+
+## English
+
+A desktop analytics tool that combines Google Analytics 4 (GA4), Google Search Console, and Google AdSense metrics in one window, compares periods, and exports to CSV / Markdown.
+
+Runs on Python 3.9+ with Tkinter.
+
+### Features
+
+- **GA4 Reports** — Summary, clean/suspicious traffic split, pages, landing pages, channels, source/medium, country/city, device/browser/OS, daily and hourly breakdowns, events, and GA4 ad revenue.
+- **Search Console Reports** — Summary, queries, pages, query + page, country, device, and daily trend.
+- **AdSense Reports** — Summary, per-site breakdown, daily, country, platform, and ad unit; optionally filtered to a single AdSense site.
+- **Combined Report (`AD+GA`)** — Joins clean/suspicious GA4 sessions with daily AdSense earnings to compute revenue per 1,000 clean sessions.
+- **Export** — Single-table Excel-friendly CSV (`;` delimiter, UTF-8 BOM), or full multi-table Markdown (`.md`) export ready for archiving or AI analysis.
+
+### Setup
+
+1. Create a project in **Google Cloud Console** and enable these 4 APIs:
+   - `Google Analytics Data API`
+   - `Google Analytics Admin API`
+   - `Google Search Console API`
+   - `AdSense Management API`
+2. Create an **OAuth 2.0 Client ID (Desktop App)**, download the JSON, and save it as `client_secret.json` in the project root.
+3. Install dependencies (on Windows you can double-click `kur.bat`, or use an optional `.venv`):
+
+```bash
+pip install -r requirements.txt
+```
+
+### Usage
+
+Windows (no console window — double-click `analytics_analiz.pyw` or run):
+
+```bash
+pythonw analytics_analiz.pyw
+```
+
+Cross-platform (Windows / macOS / Linux):
+
+```bash
+python analytics_analiz.py
+```
+
+On the first run, a browser window opens to authorize read-only access with your Google account; credentials are cached locally in `token.json`.
+
+### Traffic filter
+
+The `Trafik` selector affects GA4 tables only (`Tümü`, `Temiz trafik`, `Direct / Unassigned`). The default `["Direct", "Unassigned"]` filter is a preset and may also match real direct visitors. You can customize excluded channels in `ayarlar.json`:
+
+```json
+{
+  "excluded_channels": ["Direct", "Unassigned"]
+}
+```
+
+### Tests
+
+Run the offline unit test suite:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+### Privacy & security
+
+`client_secret.json`, `token.json`, `ayarlar.json`, and `ciktilar/` contain your credentials and site data. Never share or commit these files (they are automatically excluded via `.gitignore`).
