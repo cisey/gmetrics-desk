@@ -49,3 +49,11 @@ Test edilen BUILD_COMMIT.txt ilk satırı, Windows sürümü, ekran ölçeği ve
 - 50 bin satırlık raporda süre ve arayüz kullanılabilirliği; gerçek performans ölçümü ayrı tutulur.
 
 Başarısız veya uygulanamayan senaryolar başarılı sayılmaz. Main'e geçiş için açık kullanıcı onayı gerekir.
+
+## İsteğe bağlı ZIP doğrulama (Python 3, yalnız kontrol için)
+
+Depodaki `rust/tests/verify_package.py` ile ZIP'i açmadan kontrol etmek mümkündür. GitHub Actions artifact sayfası/API'sindeki SHA256 değerini ve tam kaynak commit'ini ayrı güvenilir kaynaktan alın:
+
+    python verify_package.py gmetrics-desk-rust-preview-windows.zip --commit TAM_40_HANELI_COMMIT --zip-sha256 ZIP_SHA256
+
+Araç ZIP/EXE hash'i, kesin beş üyeli liste, commit, CRC ve x64 PE32+ başlığını kontrol eder; dosya çıkartmaz veya EXE çalıştırmaz. İç manifest tek başına kaynağı ispatlamaz. Bu kontrol Authenticode, antivirüs, normal pencere veya canlı Google testi yerine geçmez. Python kurmak uygulamayı çalıştırmak için gerekli değildir.

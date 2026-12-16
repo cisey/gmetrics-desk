@@ -67,6 +67,13 @@ jobs:
           $actual = @(Get-ChildItem package -Force | ForEach-Object { $_.Name } | Sort-Object)
           if (Compare-Object ($expected | Sort-Object) $actual) { throw "Unexpected package contents" }
           if ((Get-Content package/BUILD_COMMIT.txt -TotalCount 1).Trim() -ne "${{ github.sha }}") { throw "Wrong build commit" }
+      - name: Offline package verification and negative tests
+        shell: pwsh
+        run: |
+          python tests/test_verify_package.py
+          if ($LASTEXITCODE -ne 0) { throw "Package verifier tests failed" }
+          python tests/verify_package.py package --commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Package verification failed" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: gmetrics-desk-rust-preview-windows

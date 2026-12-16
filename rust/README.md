@@ -70,3 +70,5 @@ Denetim 5: GMD-13/14/17 — sabit Rust sürümü, CI action SHA'ları, Windows r
 
 
 800f227 aynı SHA CI: 78 Rust, 12 Python, dört mutasyon ve strict kalite başarılı. Üçüncü denetim GMD-23/24 için yeni regresyonlar geçti; bağımsız kapanış ve fiziksel kabul bekliyor. [Windows kabul kaydı](WINDOWS_TEST.md), [24 bulgu takibi](AUDIT_TRACKER.md). Ayrı temiz build karşılaştırma iş akışı eşitliği ölçer, imzalı/bağımsız makinelerde tekrar üretilebilirliği garanti etmez.
+
+İsteğe bağlı çevrimdışı paket doğrulayıcı: `rust/tests/verify_package.py` (Python standart kütüphanesi). ZIP ve commit için dışarıdan beklenen kimlik değerlerini kullanır; EXE'yi çalıştırmaz. Windows CI gerçek paket klasörünü ve olumsuz örnekleri kontrol eder. Kullanım WINDOWS_TEST.md içinde.
