@@ -28,12 +28,21 @@ pub struct ScopeMapping {
     pub ad_site: String,
 }
 pub fn scope_issue(site: &str, domain: &str) -> Option<&'static str> {
-    if domain.is_empty() || !domain.contains('.') || !domain.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
-        return Some("AdSense tek site alan adı seçilmeli; tüm hesap veya geçersiz alan kabul edilmez.");
+    if domain.is_empty()
+        || !domain.contains('.')
+        || !domain
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return Some(
+            "AdSense tek site alan adı seçilmeli; tüm hesap veya geçersiz alan kabul edilmez.",
+        );
     }
     match site.strip_prefix("sc-domain:") {
         None => Some("Search Console URL-prefix kapsamı domain kapsamı olarak kabul edilmez."),
-        Some(s) if !s.eq_ignore_ascii_case(domain) => Some("Search Console domain ve AdSense site alan adı farklı."),
+        Some(s) if !s.eq_ignore_ascii_case(domain) => {
+            Some("Search Console domain ve AdSense site alan adı farklı.")
+        }
         _ => None,
     }
 }
@@ -78,7 +87,9 @@ pub fn rate_blockers(
     let mut reasons = Vec::new();
     match mapping {
         None => reasons.push("Seçili kaynak kimliklerine ait açık eşleme onayı yok."),
-        Some(m) if !m.valid() => reasons.push(scope_issue(&m.site, &m.ad_site).unwrap_or("Kaynak kimlikleri geçersiz.")),
+        Some(m) if !m.valid() => {
+            reasons.push(scope_issue(&m.site, &m.ad_site).unwrap_or("Kaynak kimlikleri geçersiz."))
+        }
         _ => {}
     }
     if !hosts_verified {
@@ -242,8 +253,14 @@ mod scope_diagnostic_tests {
     #[test]
     fn distinguish_prefix_and_domain_mismatch() {
         assert_eq!(scope_issue("sc-domain:example.com", "example.com"), None);
-        assert!(scope_issue("https://example.com/", "example.com").unwrap().contains("URL-prefix"));
-        assert!(scope_issue("sc-domain:other.com", "example.com").unwrap().contains("farklı"));
-        assert!(scope_issue("sc-domain:example.com", "(Tüm hesap)").unwrap().contains("tüm hesap"));
+        assert!(scope_issue("https://example.com/", "example.com")
+            .unwrap()
+            .contains("URL-prefix"));
+        assert!(scope_issue("sc-domain:other.com", "example.com")
+            .unwrap()
+            .contains("farklı"));
+        assert!(scope_issue("sc-domain:example.com", "(Tüm hesap)")
+            .unwrap()
+            .contains("tüm hesap"));
     }
 }

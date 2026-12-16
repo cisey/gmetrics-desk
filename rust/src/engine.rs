@@ -13,8 +13,16 @@ pub trait ReportApi {
     fn verify_hosts(&mut self, _mapping: &crate::quality::ScopeMapping, _range: Range) -> bool {
         false
     }
-    fn host_diagnostic(&mut self, mapping: &crate::quality::ScopeMapping, range: Range) -> Result<(), String> {
-        if self.verify_hosts(mapping, range) { Ok(()) } else { Err("GA alan adı doğrulanamadı.".into()) }
+    fn host_diagnostic(
+        &mut self,
+        mapping: &crate::quality::ScopeMapping,
+        range: Range,
+    ) -> Result<(), String> {
+        if self.verify_hosts(mapping, range) {
+            Ok(())
+        } else {
+            Err("GA alan adı doğrulanamadı.".into())
+        }
     }
     fn ga(
         &mut self,
@@ -41,7 +49,11 @@ impl ReportApi for GoogleClient {
     fn metadata(&self, r: &Report, range: Range, mode: u8) -> Option<crate::quality::Metadata> {
         self.report_metadata(r, range, mode)
     }
-    fn host_diagnostic(&mut self, m: &crate::quality::ScopeMapping, range: Range) -> Result<(), String> {
+    fn host_diagnostic(
+        &mut self,
+        m: &crate::quality::ScopeMapping,
+        range: Range,
+    ) -> Result<(), String> {
         let r = Report {
             source: Source::Ga,
             name: "Kapsam doğrulama",
@@ -52,7 +64,9 @@ impl ReportApi for GoogleClient {
             special: None,
         };
         let (rows, _) = GoogleClient::ga(self, &m.property, &r, range, None, 0, &[])?;
-        if !self.report_metadata(&r, range, 0).is_some_and(|meta| !meta.partial && meta.zone.is_some() && !meta.restricted("eventCount")) {
+        if !self.report_metadata(&r, range, 0).is_some_and(|meta| {
+            !meta.partial && meta.zone.is_some() && !meta.restricted("eventCount")
+        }) {
             return Err("GA alan adı kontrolünün kalite veya erişim bilgisi yetersiz.".into());
         }
         diagnose_hosts(&rows, &m.ad_site)
@@ -76,13 +90,19 @@ impl ReportApi for GoogleClient {
     }
 }
 fn diagnose_hosts(rows: &Rows, domain: &str) -> Result<(), String> {
-    if rows.is_empty() { return Err("GA alan adı kontrolünde satır yok.".into()); }
-    if rows.len() != 1 { return Err("GA birden fazla alan adı döndürdü; kapsam birleştirilemez.".into()); }
+    if rows.is_empty() {
+        return Err("GA alan adı kontrolünde satır yok.".into());
+    }
+    if rows.len() != 1 {
+        return Err("GA birden fazla alan adı döndürdü; kapsam birleştirilemez.".into());
+    }
     let (key, values) = rows.first_key_value().ok_or("GA alan adı yok")?;
     if key.len() != 1 || !values.first().is_some_and(|n| n.is_finite() && *n > 0.) {
         return Err("GA alan adı veya olay sayısı doğrulanamadı.".into());
     }
-    if key[0].eq_ignore_ascii_case(domain) { return Ok(()); }
+    if key[0].eq_ignore_ascii_case(domain) {
+        return Ok(());
+    }
     if key[0].eq_ignore_ascii_case(&format!("www.{domain}")) {
         return Err("GA www alan adı ile AdSense kök alanı farklı; alias eşdeğerliği otomatik kabul edilmez.".into());
     }
@@ -429,8 +449,12 @@ fn execute(
                 true,
             );
             let host_result = if preliminary {
-                mapping.map(|m| client.host_diagnostic(m, s.range)).transpose()
-            } else { Ok(None) };
+                mapping
+                    .map(|m| client.host_diagnostic(m, s.range))
+                    .transpose()
+            } else {
+                Ok(None)
+            };
             let hosts = matches!(&host_result, Ok(Some(())));
             let allowed = crate::quality::allow_rate(
                 mapping,
@@ -444,18 +468,35 @@ fn execute(
                 for row in &mut table.rows {
                     row[5] = Cell::Empty;
                 }
-                table.notes.push("Birleşik oran hesaplanmadı; kaynak toplamları ayrı tutulur.".into());
+                table
+                    .notes
+                    .push("Birleşik oran hesaplanmadı; kaynak toplamları ayrı tutulur.".into());
                 if s.ad_site.is_none() {
-                    table.notes.push("AdSense tüm hesap seçili; tek site kapsamı gerekli.".into());
+                    table
+                        .notes
+                        .push("AdSense tüm hesap seçili; tek site kapsamı gerekli.".into());
                 } else if let (Some(site), Some(domain)) = (&s.site, &s.ad_site) {
-                    if let Some(reason) = crate::quality::scope_issue(site, domain) { table.notes.push(reason.into()); }
+                    if let Some(reason) = crate::quality::scope_issue(site, domain) {
+                        table.notes.push(reason.into());
+                    }
                 } else {
-                    table.notes.push("Search Console domain mülkü seçilmedi.".into());
+                    table
+                        .notes
+                        .push("Search Console domain mülkü seçilmedi.".into());
                 }
-                for reason in crate::quality::rate_blockers(mapping, cm.as_ref(), bm.as_ref(), am.as_ref(), s.range, hosts) {
+                for reason in crate::quality::rate_blockers(
+                    mapping,
+                    cm.as_ref(),
+                    bm.as_ref(),
+                    am.as_ref(),
+                    s.range,
+                    hosts,
+                ) {
                     table.notes.push(reason.into());
                 }
-                if let Err(reason) = host_result { table.notes.push(format!("GA kapsam kontrolü: {reason}")); }
+                if let Err(reason) = host_result {
+                    table.notes.push(format!("GA kapsam kontrolü: {reason}"));
+                }
             } else {
                 table.notes.push("Birleşik oran: açık kaynak eşlemesi ve rapor döneminde tek gözlenen GA alan adı kontrol edildi. GA/AdSense kapsamı kullanıcının onayına dayanır.".into());
             }
@@ -1042,10 +1083,16 @@ mod host_diagnostic_tests {
     fn exact_www_other_and_multiple_hosts() {
         let rows = |host: &str| Rows::from([(vec![host.into()], vec![10.])]);
         assert!(diagnose_hosts(&rows("example.com"), "example.com").is_ok());
-        assert!(diagnose_hosts(&rows("www.example.com"), "example.com").unwrap_err().contains("www"));
-        assert!(diagnose_hosts(&rows("shop.example.com"), "example.com").unwrap_err().contains("tam eşleşmiyor"));
+        assert!(diagnose_hosts(&rows("www.example.com"), "example.com")
+            .unwrap_err()
+            .contains("www"));
+        assert!(diagnose_hosts(&rows("shop.example.com"), "example.com")
+            .unwrap_err()
+            .contains("tam eşleşmiyor"));
         let mut multi = rows("example.com");
         multi.extend(rows("shop.example.com"));
-        assert!(diagnose_hosts(&multi, "example.com").unwrap_err().contains("birden fazla"));
+        assert!(diagnose_hosts(&multi, "example.com")
+            .unwrap_err()
+            .contains("birden fazla"));
     }
 }

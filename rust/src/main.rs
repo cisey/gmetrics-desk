@@ -12,7 +12,12 @@ use gmetrics_desk::{
     settings::{self, Settings, ALL, MODES, NONE},
     worker::{Command, Event, Worker},
 };
-use std::{collections::BTreeMap, path::PathBuf, sync::mpsc::TryRecvError, time::{Duration, Instant}};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::mpsc::TryRecvError,
+    time::{Duration, Instant},
+};
 
 #[derive(PartialEq, Eq)]
 enum Busy {
@@ -56,7 +61,10 @@ impl Default for Desk {
         let preferences_dir = settings::preferences_dir();
         let saved_preferences = match settings::UiPreferences::load(&preferences_dir) {
             Ok(p) => p,
-            Err(e) => { warning = Some(e); None }
+            Err(e) => {
+                warning = Some(e);
+                None
+            }
         };
         if let Some(p) = &saved_preferences {
             cfg.theme_dark = p.theme_dark;
@@ -138,10 +146,20 @@ impl Desk {
             theme_dark: self.theme_dark,
             output_dir: self.cfg.output_dir.clone(),
         };
-        let ui_result = settings::save_changed_preferences(&self.preferences_dir, &prefs, &mut self.saved_preferences);
-        let profile_result = if self.cfg != self.last_saved && self.settings_dir.join("client_secret.json").is_file() {
-            self.cfg.save(&self.settings_dir).map(|()| { self.last_saved = self.cfg.clone(); })
-        } else { Ok(()) };
+        let ui_result = settings::save_changed_preferences(
+            &self.preferences_dir,
+            &prefs,
+            &mut self.saved_preferences,
+        );
+        let profile_result = if self.cfg != self.last_saved
+            && self.settings_dir.join("client_secret.json").is_file()
+        {
+            self.cfg.save(&self.settings_dir).map(|()| {
+                self.last_saved = self.cfg.clone();
+            })
+        } else {
+            Ok(())
+        };
         if let Err(e) = ui_result.and(profile_result) {
             self.status = format!("Ayar kaydı başarısız; yeniden denenecek: {e}");
             self.next_save_attempt = Instant::now() + Duration::from_secs(2);
@@ -473,7 +491,7 @@ impl eframe::App for Desk {
                 }
                 if self.cfg.prop!=NONE&&self.cfg.ad!=NONE{
                     let mapping=self.mapping();let mut confirmed=mapping.is_some()&&self.cfg.confirmed_mapping.as_ref()==mapping.as_ref();
-                    if ui.add_enabled(mapping.is_some(),egui::Checkbox::new(&mut confirmed,"GA4, SC domain ve AdSense aynı site kapsamına ait; doğruladım")).changed(){self.cfg.confirmed_mapping=if confirmed{mapping}else{None};}
+                    if ui.add_enabled(mapping.is_some(),egui::Checkbox::new(&mut confirmed,"GA4, SC domain ve AdSense aynı site kapsamına ait; doğruladım")).changed(){self.cfg.confirmed_mapping=if confirmed{mapping.clone()}else{None};}
                     if self.cfg.ad_site==ALL {ui.small("Oran yok: AdSense tüm hesap seçili.");}
                     else if self.cfg.ad_site==NONE {ui.small("Oran yok: AdSense sitesini seçin.");}
                     else if self.cfg.site==NONE {ui.small("Oran yok: Search Console domain mülkü seçin.");}
@@ -691,7 +709,10 @@ impl eframe::App for Desk {
         });
         self.persist_preferences();
         if self.next_save_attempt > Instant::now() {
-            ctx.request_repaint_after(self.next_save_attempt.saturating_duration_since(Instant::now()));
+            ctx.request_repaint_after(
+                self.next_save_attempt
+                    .saturating_duration_since(Instant::now()),
+            );
         }
     }
 }

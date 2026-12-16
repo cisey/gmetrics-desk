@@ -63,6 +63,83 @@ fn sc_url(site: &str) -> Result<Url, String> {
         .push("query");
     Ok(url)
 }
+fn send_controlled(
+    request: RequestBuilder,
+    control: &Control,
+    requests: &mut usize,
+    mut token_provider: impl FnMut(bool) -> Result<String, String>,
+) -> Result<Value, String> {
+        let mut retries = 0;
+        let mut refreshed = false;
+        let mut refresh_next = false;
+        loop {
+            control.check()?;
+            if *requests >= 250 {
+                return Err("Bu işlem için 250 API istek güvenlik sınırı aşıldı".into());
+            }
+            let token = token_provider(refresh_next)?;
+            refresh_next = false;
+            control.check()?;
+            *requests += 1;
+            let req = request
+                .try_clone()
+                .ok_or("Google isteği yeniden oluşturulamadı")?;
+            let result = req.bearer_auth(token).send();
+            control.check()?;
+            let response = match result {
+                Ok(r) => r,
+                Err(e)
+                    if (e.is_timeout() || e.is_connect())
+                        && retries < request_control::MAX_RETRIES =>
+                {
+                    let delay = std::time::Duration::from_secs(1 << retries);
+                    retries += 1;
+                    control.wait(delay)?;
+                    continue;
+                }
+                Err(_) => return Err("Google API ağ isteği başarısız".into()),
+            };
+            let status = response.status();
+            if status.as_u16() == 401 && !refreshed {
+                refreshed = true;
+                refresh_next = true;
+                continue;
+            }
+            if !status.is_success() {
+                let header = response.headers().get(reqwest::header::RETRY_AFTER);
+                let retry_after = header.and_then(|h| h.to_str().ok());
+                if header.is_none() || retry_after.is_some() {
+                    if let Some(delay) = request_control::retry_delay(
+                        status.as_u16(),
+                        retries,
+                        retry_after,
+                        chrono::Utc::now(),
+                    ) {
+                        drop(response);
+                        retries += 1;
+                        control.wait(delay)?;
+                        continue;
+                    }
+                }
+                return Err(format!(
+                    "Google API HTTP {}{}",
+                    status.as_u16(),
+                    match status.as_u16() {
+                        401 => " — yeniden bağlanın",
+                        403 => " — API erişimi veya izinleri kontrol edin",
+                        429 => " — kota sınırı; daha sonra yeniden deneyin",
+                        _ => "",
+                    }
+                ));
+            }
+            let parsed = response
+                .json()
+                .map_err(|_| "Google API JSON yanıtı okunamadı".to_owned());
+            control.check()?;
+            return parsed;
+        }
+
+}
 impl GoogleClient {
     pub fn connect(
         secret: &Path,
@@ -101,73 +178,12 @@ impl GoogleClient {
         self.metadata.get(&meta_key(r, range, mode)).cloned()
     }
     fn send(&mut self, request: RequestBuilder) -> Result<Value, String> {
-        let mut retries = 0;
-        let mut refreshed = false;
-        loop {
-            self.control.check()?;
-            if self.requests >= 250 {
-                return Err("Bu işlem için 250 API istek güvenlik sınırı aşıldı".into());
-            }
-            let token = self.session.token(&self.http)?;
-            self.control.check()?;
-            self.requests += 1;
-            let req = request
-                .try_clone()
-                .ok_or("Google isteği yeniden oluşturulamadı")?;
-            let result = req.bearer_auth(token).send();
-            self.control.check()?;
-            let response = match result {
-                Ok(r) => r,
-                Err(e)
-                    if (e.is_timeout() || e.is_connect())
-                        && retries < request_control::MAX_RETRIES =>
-                {
-                    let delay = std::time::Duration::from_secs(1 << retries);
-                    retries += 1;
-                    self.control.wait(delay)?;
-                    continue;
-                }
-                Err(_) => return Err("Google API ağ isteği başarısız".into()),
-            };
-            let status = response.status();
-            if status.as_u16() == 401 && !refreshed {
-                refreshed = true;
+        send_controlled(request, &self.control, &mut self.requests, |refresh| {
+            if refresh {
                 self.session.invalidate();
-                continue;
             }
-            if !status.is_success() {
-                let header = response.headers().get(reqwest::header::RETRY_AFTER);
-                let retry_after = header.and_then(|h| h.to_str().ok());
-                if header.is_none() || retry_after.is_some() {
-                    if let Some(delay) = request_control::retry_delay(
-                        status.as_u16(),
-                        retries,
-                        retry_after,
-                        chrono::Utc::now(),
-                    ) {
-                        drop(response);
-                        retries += 1;
-                        self.control.wait(delay)?;
-                        continue;
-                    }
-                }
-                return Err(format!(
-                    "Google API HTTP {}{}",
-                    status.as_u16(),
-                    match status.as_u16() {
-                        401 => " — yeniden bağlanın",
-                        403 => " — API erişimi veya izinleri kontrol edin",
-                        429 => " — kota sınırı; daha sonra yeniden deneyin",
-                        _ => "",
-                    }
-                ));
-            }
-            let parsed = response
-                .json()
-                .map_err(|_| "Google API JSON yanıtı okunamadı".to_owned());
-            self.control.check()?;
-            return parsed;
-        }
+            self.session.token(&self.http).map(str::to_owned)
+        })
     }
     fn get(&mut self, url: &str, q: &[(String, String)]) -> Result<Value, String> {
         let req = self.http.get(url).query(q);
@@ -207,11 +223,10 @@ impl GoogleClient {
             ..Default::default()
         };
         let mut failed = 0;
-        match self.pages(
-            &format!("{ADMIN}/accountSummaries"),
-            "accountSummaries",
-            200,
-        ) {
+        let ga = if self.session.scope_allowed(google::SCOPES[0]) {
+            self.pages(&format!("{ADMIN}/accountSummaries"), "accountSummaries", 200)
+        } else { Err("GA4 salt okunur izni verilmedi".into()) };
+        match ga {
             Ok(items) => {
                 for a in items {
                     for p in array(&a, "propertySummaries") {
@@ -233,7 +248,10 @@ impl GoogleClient {
                 out.warnings.push(format!("GA4: {e}"));
             }
         }
-        match self.get(&format!("{SC}/sites"), &[]) {
+        let sc = if self.session.scope_allowed(google::SCOPES[1]) {
+            self.get(&format!("{SC}/sites"), &[])
+        } else { Err("Search Console salt okunur izni verilmedi".into()) };
+        match sc {
             Ok(v) => {
                 out.sites = array(&v, "siteEntry")
                     .iter()
@@ -248,7 +266,10 @@ impl GoogleClient {
                 out.warnings.push(format!("Search Console: {e}"));
             }
         }
-        match self.pages(&format!("{ADS}/accounts"), "accounts", 100) {
+        let ad = if self.session.scope_allowed(google::SCOPES[2]) {
+            self.pages(&format!("{ADS}/accounts"), "accounts", 100)
+        } else { Err("AdSense salt okunur izni verilmedi".into()) };
+        match ad {
             Ok(items) => {
                 for a in items {
                     if let Some(id) = a["name"].as_str() {
@@ -467,5 +488,108 @@ mod tests {
         let u = sc_url("https://example.com/a/").unwrap();
         assert!(u.as_str().contains("https:%2F%2Fexample.com%2Fa%2F"));
         assert!(u.as_str().ends_with("/searchAnalytics/query"));
+    }
+}
+
+#[cfg(test)]
+mod transport_regressions {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        sync::{atomic::{AtomicBool, Ordering}, Arc},
+        thread,
+        time::{Duration, Instant},
+    };
+    // A finite loopback script. No real credentials, DNS or Google endpoint.
+    fn server(replies: Vec<(u16, &'static str, &'static str)>) -> (String, thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/fixture", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            let mut received = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            for (status, headers, body) in replies {
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((s, _)) => break s,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                        Err(e) => panic!("fixture did not receive request: {e}"),
+                    }
+                };
+                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut request = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                    request.push_str(&line);
+                }
+                received.push(request);
+                write!(stream, "HTTP/1.1 {status} Fixture\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{headers}\r\n{body}", body.len()).unwrap();
+            }
+            received
+        });
+        (url, handle)
+    }
+    fn run(url: &str, control: &Control, count: &mut usize, token: impl FnMut(bool) -> Result<String,String>) -> Result<Value,String> {
+        let http = Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+        send_controlled(http.get(url), control, count, token)
+    }
+    #[test]
+    fn http_retry_then_refresh_then_success() {
+        let (url, handle) = server(vec![(429,"Retry-After: 0\r\n","{}"),(401,"","{}"),(503,"Retry-After: 0\r\n","{}"),(200,"",r#"{"ok":true}"#)]);
+        let mut count = 0;
+        let mut refreshed = false;
+        let mut refreshes = 0;
+        let value = run(&url, &Control::default(), &mut count, |refresh| {
+            if refresh { refreshed = true; refreshes += 1; }
+            Ok(if refreshed {"fixture-new"} else {"fixture-old"}.into())
+        }).unwrap();
+        assert_eq!(value["ok"], true);
+        assert_eq!(count, 4);
+        assert_eq!(refreshes, 1);
+        let requests = handle.join().unwrap();
+        assert!(requests[..2].iter().all(|s| s.to_ascii_lowercase().contains("authorization: bearer fixture-old")));
+        assert!(requests[2..].iter().all(|s| s.to_ascii_lowercase().contains("authorization: bearer fixture-new")));
+    }
+    #[test]
+    fn http_retry_exhaustion_and_long_retry_after() {
+        let (url, handle) = server(vec![(429,"Retry-After: 0\r\n","{}");3]);
+        let mut count = 0;
+        assert!(run(&url, &Control::default(), &mut count, |_| Ok("fixture".into())).unwrap_err().contains("429"));
+        assert_eq!(count, 3);
+        assert_eq!(handle.join().unwrap().len(), 3);
+        let (url, handle) = server(vec![(429,"Retry-After: 120\r\n","{}")]);
+        let mut count = 0;
+        assert!(run(&url, &Control::default(), &mut count, |_| Ok("fixture".into())).unwrap_err().contains("429"));
+        assert_eq!(count, 1);
+        assert_eq!(handle.join().unwrap().len(), 1);
+    }
+    #[test]
+    fn http_cancel_during_retry_wait() {
+        let (url, handle) = server(vec![(503,"Retry-After: 5\r\n","{}")]);
+        let flag = Arc::new(AtomicBool::new(false));
+        let control = Control::new(flag.clone());
+        let canceller = thread::spawn(move || {
+            handle.join().unwrap();
+            thread::sleep(Duration::from_millis(60));
+            flag.store(true, Ordering::Release);
+        });
+        let start = Instant::now();
+        let mut count = 0;
+        assert_eq!(run(&url, &control, &mut count, |_| Ok("fixture".into())), Err(request_control::CANCELLED.into()));
+        canceller.join().unwrap();
+        assert_eq!(count, 1);
+        assert!(start.elapsed() < Duration::from_secs(4));
+    }
+    #[test]
+    fn http_forbidden_and_budget_are_not_retried() {
+        let (url, handle) = server(vec![(403,"","{}")]);
+        let mut count = 249;
+        assert!(run(&url, &Control::default(), &mut count, |_| Ok("fixture".into())).unwrap_err().contains("403"));
+        assert_eq!(count, 250);
+        assert_eq!(handle.join().unwrap().len(), 1);
+        assert!(run(&url, &Control::default(), &mut count, |_| panic!("budget must prevent token call")).unwrap_err().contains("250"));
     }
 }
