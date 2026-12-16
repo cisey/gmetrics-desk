@@ -304,6 +304,14 @@ fn execute(
                     get_split(client, s, cache)?;
                     let (c, b) = (cached(&cache.split_clean)?, cached(&cache.split_bot)?);
                     let mut t = split_daily_table(c, b);
+                    let cm = client.metadata(r, s.range, 1);
+                    let bm = client.metadata(r, s.range, 2);
+                    for row in &mut t.rows {
+                        for (i, name) in r.metrics.iter().enumerate() {
+                            if restricted(cm.as_ref(), name) { row[1+i] = Cell::Empty; }
+                            if restricted(bm.as_ref(), name) { row[3+i] = Cell::Empty; }
+                        }
+                    }
                     add_metadata(&mut t, "GA temiz", client.metadata(r, s.range, 1).as_ref());
                     add_metadata(
                         &mut t,
@@ -317,6 +325,25 @@ fn execute(
                     let (c, p) = client.ga(prop, r, s.range, prev, 1, &s.channels)?;
                     let (b, _) = client.ga(prop, r, s.range, None, 2, &s.channels)?;
                     let mut t = split_summary_table(r, &all, &c, &b, p.as_ref());
+                    let cm = client.metadata(r, s.range, 1);
+                    let bm = client.metadata(r, s.range, 2);
+                    let am = client.metadata(r, s.range, 0);
+                    let pm = prev.and_then(|d| client.metadata(r, d, 1));
+                    let comparable = crate::quality::comparable_periods(cm.as_ref(), pm.as_ref());
+                    for (row, name) in t.rows.iter_mut().zip(r.metrics) {
+                        let current_restricted = restricted(cm.as_ref(), name);
+                        let previous_restricted = restricted(pm.as_ref(), name);
+                        if current_restricted { row[1] = Cell::Empty; }
+                        if restricted(bm.as_ref(), name) { row[2] = Cell::Empty; }
+                        if restricted(am.as_ref(), name) { row[3] = Cell::Empty; }
+                        if prev.is_some() {
+                            if previous_restricted { row[4] = Cell::Empty; }
+                            if current_restricted || previous_restricted || !comparable { row[5] = Cell::Empty; }
+                        }
+                    }
+                    if prev.is_some() && !comparable {
+                        t.notes.push("Dönem kapsamı veya saat dilimi karşılaştırılabilir değil; yüzde değişim gösterilmiyor.".into());
+                    }
                     for (mode, label) in [(0, "GA toplam"), (1, "GA temiz"), (2, "GA dışlanan")] {
                         add_metadata(&mut t, label, client.metadata(r, s.range, mode).as_ref());
                     }
@@ -363,6 +390,10 @@ fn execute(
             let cm = client.metadata(daily, s.range, 1);
             let bm = client.metadata(daily, s.range, 2);
             let am = client.metadata(ad, s.range, 0);
+            for row in &mut table.rows {
+                if restricted(cm.as_ref(), "sessions") { row[1] = Cell::Empty; }
+                if restricted(bm.as_ref(), "sessions") { row[2] = Cell::Empty; }
+            }
             let mapping = s.mapping();
             let preliminary = crate::quality::allow_rate(
                 mapping,
@@ -440,6 +471,9 @@ fn add_metadata(t: &mut Table, label: &str, m: Option<&crate::quality::Metadata>
             .push(format!("{label}: kaynak metadata doğrulanamadı"));
     }
 }
+fn restricted(meta: Option<&crate::quality::Metadata>, name: &str) -> bool {
+    meta.is_some_and(|m| m.restricted(name))
+}
 fn decorate(
     t: &mut Table,
     r: &Report,
@@ -451,6 +485,35 @@ fn decorate(
     add_metadata(t, "Bu dönem", m);
     if compare {
         add_metadata(t, "Önceki dönem", old);
+    }
+    let comparable_coverage = crate::quality::comparable_periods(m, old);
+    if compare && !comparable_coverage {
+        t.notes.push("Dönem kapsamı veya saat dilimi karşılaştırılabilir değil; yüzde değişim gösterilmiyor.".into());
+    }
+    if r.dims.is_empty() {
+        for (row, name) in t.rows.iter_mut().zip(r.metrics) {
+            let c = restricted(m, name);
+            let p = restricted(old, name);
+            if c { row[1] = Cell::Empty; }
+            if compare {
+                if p { row[2] = Cell::Empty; }
+                if c || p || !comparable_coverage { row[3] = Cell::Empty; }
+            }
+        }
+    } else {
+        let offset = r.dims.len();
+        let previous_col = offset + specs.len();
+        for row in &mut t.rows {
+            for (i, name) in r.metrics.iter().enumerate() {
+                if restricted(m, name) { row[offset + i] = Cell::Empty; }
+            }
+            if compare {
+                let c = restricted(m, r.metrics[0]);
+                let p = restricted(old, r.metrics[0]);
+                if p { row[previous_col] = Cell::Empty; }
+                if c || p || !comparable_coverage { row[previous_col + 1] = Cell::Empty; }
+            }
+        }
     }
     if !specs.iter().any(|(_, k)| *k == Kind::Money) {
         return;
@@ -832,5 +895,65 @@ mod audit_regressions {
             split_daily_table(&clean, &Rows::new()).rows[0][3..],
             [Cell::Empty, Cell::Empty]
         );
+    }
+}
+
+#[cfg(test)]
+mod second_audit_regressions {
+    use super::*;
+    use serde_json::json;
+    fn complete() -> crate::quality::Metadata {
+        crate::quality::Metadata {
+            currency: Some("TRY".into()),
+            zone: Some("Europe/Istanbul".into()),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn restricted_revenue_is_blank_but_real_zero_and_other_metrics_survive() {
+        let report = Report {
+            source: Source::Ga, name: "fixture", dims: &["pagePath"],
+            metrics: &["totalAdRevenue", "sessions"], compare: true, order_dim: true, special: None,
+        };
+        let cur = Rows::from([(vec!["/a".into()], vec![0., 123.])]);
+        let prev = Rows::from([(vec!["/a".into()], vec![20., 99.])]);
+        let specs = [("Gelir", Kind::Money), ("Oturum", Kind::Int)];
+        let old = complete();
+        let mut m = crate::google::ga_metadata(&json!({"metadata":{"currencyCode":"TRY","timeZone":"Europe/Istanbul","schemaRestrictionResponse":{"activeMetricRestrictions":[{"metricName":"totalAdRevenue","restrictedMetricTypes":["REVENUE_DATA"]}]}}}));
+        let mut table = core::compose(&["Sayfa"], &specs, &cur, Some(&prev), true);
+        decorate(&mut table, &report, &specs, Some(&m), Some(&old), true);
+        assert_eq!(table.rows[0], vec![Cell::Text("/a".into()), Cell::Empty, Cell::Number(123.), Cell::Number(20.), Cell::Empty]);
+        let mut csv = vec![];
+        core::write_csv(&mut csv, &table).unwrap();
+        assert!(String::from_utf8(csv).unwrap().contains("/a;;123;20,0000;;"));
+        assert!(core::markdown_table(&table, 200).contains("| /a |  | 123 | 20,00 |  |"));
+        m.restricted_metrics.clear();
+        let mut table = core::compose(&["Sayfa"], &specs, &cur, Some(&prev), true);
+        decorate(&mut table, &report, &specs, Some(&m), Some(&old), true);
+        assert_eq!(table.rows[0][1], Cell::Number(0.));
+        assert_eq!(table.rows[0][4], Cell::Number(-100.));
+    }
+    #[test]
+    fn partial_and_unknown_periods_suppress_delta_not_observed_counts() {
+        let report = Report {
+            source: Source::Search, name: "fixture", dims: &[],
+            metrics: &["clicks"], compare: true, order_dim: true, special: None,
+        };
+        let cur = Rows::from([(vec![], vec![400.])]);
+        let prev = Rows::from([(vec![], vec![700.])]);
+        let specs = [("Tıklama", Kind::Int)];
+        let full = complete();
+        let partial = crate::quality::Metadata { partial: true, ..full.clone() };
+        for current in [Some(&partial), None, Some(&full)] {
+            let mut t = core::compose(&[], &specs, &cur, Some(&prev), true);
+            decorate(&mut t, &report, &specs, current, Some(&full), true);
+            assert_eq!(t.rows[0][1], Cell::Text("400".into()));
+            assert_eq!(t.rows[0][2], Cell::Text("700".into()));
+            if current == Some(&full) {
+                assert!(matches!(t.rows[0][3], Cell::Number(n) if (n + 42.857142857).abs() < 1e-6));
+            } else {
+                assert_eq!(t.rows[0][3], Cell::Empty);
+            }
+        }
     }
 }

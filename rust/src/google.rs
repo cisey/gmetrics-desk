@@ -429,12 +429,46 @@ pub fn ga_metadata(v: &Value) -> crate::quality::Metadata {
         out.partial = true;
         out.notes.push("GA4 örnekleme bildirdi".into());
     }
-    if m["schemaRestrictionResponse"]["activeMetricRestrictions"]
-        .as_array()
-        .is_some_and(|a| !a.is_empty())
-    {
+    if let Some(restrictions) = m["schemaRestrictionResponse"].get("activeMetricRestrictions") {
+        if let Some(items) = restrictions.as_array() {
+            for item in items {
+                if let Some(name) = item["metricName"].as_str().filter(|s| !s.is_empty()) {
+                    out.restricted_metrics.insert(name.to_owned());
+                    out.notes.push(format!("GA4 yetki kısıtı: {name}; ölçüm gösterilmiyor"));
+                } else {
+                    out.unknown_restriction = true;
+                }
+            }
+        } else {
+            out.unknown_restriction = true;
+        }
+    }
+    if out.unknown_restriction {
+        out.notes.push("GA4 kısıtlı metrik kimliği bilinmiyor; değerler gösterilmiyor".into());
+    }
+    if let Some(reasons) = m.get("dataTruncationReasons") {
+        if let Some(items) = reasons.as_array() {
+            for item in items {
+                out.partial = true;
+                out.notes.push("GA4 tarih/veri kırpılması bildirdi".into());
+                if let Some(ranges) = item["dataTruncationDateRanges"].as_array() {
+                    for range in ranges {
+                        let parse = |name: &str| chrono::NaiveDate::parse_from_str(range[name].as_str()?, "%Y-%m-%d").ok();
+                        if let Some((start, end)) = parse("startDate").zip(parse("endDate")).filter(|(s, e)| s <= e) {
+                            out.truncated_ranges.push((start, end));
+                            out.notes.push(format!("GA4 kırpılan tarih: {start} → {end}"));
+                        }
+                    }
+                }
+            }
+        } else {
+            out.partial = true;
+            out.notes.push("GA4 kırpılma bilgisi geçersiz".into());
+        }
+    }
+    if !m.is_object() {
         out.partial = true;
-        out.notes.push("GA4 metrik erişim kısıtı bildirdi".into());
+        out.notes.push("GA4 kalite metadata bilgisi eksik".into());
     }
     if m["emptyReason"].as_str().is_some_and(|s| !s.is_empty()) {
         out.partial = true;
@@ -569,5 +603,24 @@ mod sc_coverage_tests {
         let mut full = rows;
         full.insert(vec!["2026-12-02".into()], vec![0., 0., 0., 0.]);
         assert!(!sc_coverage(Some(&full), range).partial);
+    }
+}
+
+#[cfg(test)]
+mod restriction_tests {
+    use super::*;
+    #[test]
+    fn metadata_preserves_restrictions_and_truncated_dates() {
+        let m = ga_metadata(&json!({"metadata":{
+            "schemaRestrictionResponse":{"activeMetricRestrictions":[{"metricName":"totalAdRevenue","restrictedMetricTypes":["REVENUE_DATA"]}]},
+            "dataTruncationReasons":[{"dataTruncationDateRanges":[{"startDate":"2026-12-01","endDate":"2026-12-02"}]}]
+        }}));
+        assert!(m.restricted("totalAdRevenue"));
+        assert!(!m.restricted("sessions"));
+        assert!(m.partial);
+        assert_eq!(m.truncated_ranges.len(), 1);
+        assert_eq!(m.truncated_ranges[0].0.to_string(), "2026-12-01");
+        assert_eq!(m.truncated_ranges[0].1.to_string(), "2026-12-02");
+        assert!(ga_metadata(&json!({"metadata":{"schemaRestrictionResponse":{"activeMetricRestrictions":[{}]}}})).restricted("sessions"));
     }
 }

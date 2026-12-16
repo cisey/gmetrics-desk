@@ -316,6 +316,13 @@ impl GoogleClient {
                     return Err("GA4 sayfalar arası birim veya saat dilimi değişti".into());
                 }
                 m.partial |= page_meta.partial;
+                m.unknown_restriction |= page_meta.unknown_restriction;
+                m.restricted_metrics.extend(page_meta.restricted_metrics);
+                for range in page_meta.truncated_ranges {
+                    if !m.truncated_ranges.contains(&range) {
+                        m.truncated_ranges.push(range);
+                    }
+                }
                 for note in page_meta.notes {
                     if !m.notes.contains(&note) {
                         m.notes.push(note);

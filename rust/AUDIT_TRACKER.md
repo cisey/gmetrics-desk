@@ -16,13 +16,13 @@ Durumlar: açık, uygulama kısmi, test bekliyor, doğrulandı. Doğrulandı yal
 | GMD-07 | Yüksek | İptal gecikmesi/son rapor | Uygulama kısmi | Son rapor kontrolü ve test eklendi; ağ ve OAuth iptal, gecikme ölçümü açık |
 | GMD-08 | Orta | Oturum kaynağı/hesap değişimi | Uygulama kısmi, CI bekliyor | Ayrı giriş, kasa silme/Google izni, kısmi kapsam |
 | GMD-09 | Orta | CSV/Markdown enjeksiyon | Uygulama kısmi, CI bekliyor | Geniş karakterler, güvenli Markdown, Excel |
-| GMD-10 | Orta | Görünen sıra dışa aktarımda yok | Uygulama kısmi, CI bekliyor | Sıra, 200 sınırı, Türkçe karşılaştırma |
+| GMD-10 | Orta | Görünen sıra dışa aktarımda yok | Dot ikinci denetimde tamamen çözüldü | Sıra, 200 sınırı, Türkçe karşılaştırma |
 | GMD-11 | Orta | Tema/yol/DPI | Uygulama kısmi, CI bekliyor | Kalıcı tercihler, Windows GUI, ölçüm |
 | GMD-12 | Yüksek | Zayıf fixture/mutasyon | Uygulama kısmi | 111/112/211/212 regresyonu eklendi; mutasyonun CI'da kırılması, gerçek parser→tablo→çıktı zincirleri açık |
 | GMD-13 | Orta | Temiz Windows/runtime/tekrar üretim | Uygulama kısmi | Runtime belgesi, sabit zincir, fiziksel Windows |
-| GMD-14 | Orta | Format/Clippy/PR kapısı | Uygulama kısmi | Uyarı bastırmadan düzeltme, PR CI |
+| GMD-14 | Orta | Format/Clippy/PR kapısı | Dot ikinci denetimde tamamen çözüldü | Uyarı bastırmadan düzeltme, PR CI |
 | GMD-15 | Orta | Atomik çıktı ve kimlik hijyeni | Uygulama kısmi, CI bekliyor | Geçici dosya, paket izin listesi, disk hata testleri |
-| GMD-16 | Düşük | Kanal filtresi etiketi | Uygulama kısmi, CI bekliyor | Gerçek kanal listesi ve profil |
+| GMD-16 | Düşük | Kanal filtresi etiketi | Dot ikinci denetimde tamamen çözüldü | Gerçek kanal listesi ve profil |
 | GMD-17 | Düşük | Bağımlılık bakım uyarıları | Uygulama kısmi | chrono/paste/ttf-parser ters bağımlılık ve bakım planı |
 
 ## Değişiklik 1
@@ -51,3 +51,15 @@ RustSec cargo-audit v0.23.0, job 153233793105 / run 49742358178: 406 kilitli ba�
 
 ## Değişiklik 8 — ikinci denetim adayı
 689507f (49742673360) Windows, Python, strict fmt/Clippy ve mutasyon CI başarılı. ab656f0 (49743285525) yeni SC kapsamı ve çıktı fixture'ı nedeniyle fmt başarısız, Clippy başarılı; Windows sonucu bu kayıt sırasında henüz tamamlanmadı. Bu commit yalnız gerçek rustfmt çıktısını uygular ve bu kaydı ekler; hesaplama ve test assertion'larına dokunulmadı. Yeni SHA doğrulanmadan tüm kontroller geçti denmez. İkinci bağımsız denetim için önceki 17 bulgu, yeni değişiklikler ve açık fiziksel/gerçek hesap kabulü yeniden incelenmeli.
+
+## İkinci bağımsız denetim — 3ecd402
+Dot raporu: GMETRICS_DESK_RUST_IKINCI_BAGIMSIZ_DENETIM.md.txt. 55 Rust/12 Python, strict fmt/Clippy, paket ve ilk mutasyon doğrulandı. Test gevşetmesi kanıtı yok. GMD-10/14/16 tamamen çözüldü (raporun dar kabul kapsamı); diğer 14 ilk bulgu kısmi, fiziksel/gerçek hesap kabulü açık. Yeni beş bulgu:
+| ID | Önem | Bulgu | Durum |
+|---|---|---|---|
+| GMD-18 | Yüksek | Yetki kısıtlı GA metriği sentetik sıfır | Uygulama, CI bekliyor |
+| GMD-19 | Yüksek | Kısmi/belirsiz dönem yüzdesi | Uygulama, CI bekliyor |
+| GMD-20 | Orta | GA tarih kırpılması metadata | Uygulama, CI bekliyor |
+| GMD-21 | Orta | Kimliksiz tercih ve kayıt hatası | Açık |
+| GMD-22 | Orta | RPM kapsam ret gerekçesi | Açık |
+
+İkinci denetim düzeltme 1: metrik isimli yetki kısıtları, sayfalar boyunca birleştirme, UI/CSV/Markdown'da etkilenen hücre ve farkı boş bırakma. Çift GA döneminde kaynak metadata ortak olduğundan kısıtlar iki döneme güvenli olarak uygulanır; dönem bazında ayrı metadata uydurulmaz. Bilinen kısıt başka metrikleri maskelemez. Kısmi veya metadata/saat dilimi belirsiz dönemlerin yüzdesi boş; gözlenen ham değerler korunur. GA kırpılmış tarihleri saklanır, rapor genelinde kısmi kalite kapısı kapanır. Yeni aralık regresyonu ve ikinci mutasyon (1–7 yerine 2–8) eklendi; mevcut testler silinmedi. CI/format ve gerçek Google kabulü bekliyor. Google kaynak: https://developers.google.com/analytics/devguides/reporting/data/v1/rest/v1beta/ResponseMetaData . GMD-01/03/04/05/12 de ilgili, henüz kapanmadı.

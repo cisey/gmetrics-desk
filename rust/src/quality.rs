@@ -8,6 +8,17 @@ pub struct Metadata {
     pub actual: Option<Range>,
     pub partial: bool,
     pub notes: Vec<String>,
+    pub restricted_metrics: std::collections::BTreeSet<String>,
+    pub unknown_restriction: bool,
+    pub truncated_ranges: Vec<Range>,
+}
+impl Metadata {
+    pub fn restricted(&self, name: &str) -> bool {
+        self.unknown_restriction || self.restricted_metrics.contains(name)
+    }
+}
+pub fn comparable_periods(current: Option<&Metadata>, previous: Option<&Metadata>) -> bool {
+    matches!((current, previous), (Some(c), Some(p)) if !c.partial && !p.partial && c.zone.is_some() && c.zone == p.zone)
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScopeMapping {
@@ -61,6 +72,8 @@ pub fn allow_rate(
         && !c.partial
         && !b.partial
         && !a.partial
+        && !c.restricted("sessions")
+        && !b.restricted("sessions")
         && c.zone.is_some()
         && c.zone == b.zone
         && c.zone == a.zone
@@ -70,6 +83,30 @@ pub fn allow_rate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reject_shifted_ads_range() {
+        let day = |s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let requested = (day("2026-12-01"), day("2026-12-07"));
+        let mapping = ScopeMapping {
+            property: "properties/1".into(),
+            site: "sc-domain:example.com".into(),
+            account: "accounts/pub-1".into(),
+            ad_site: "example.com".into(),
+        };
+        let ga = Metadata {
+            zone: Some("Europe/Istanbul".into()),
+            ..Default::default()
+        };
+        let mut ad = Metadata {
+            zone: ga.zone.clone(),
+            currency: Some("TRY".into()),
+            actual: Some(requested),
+            ..Default::default()
+        };
+        assert!(allow_rate(Some(&mapping), Some(&ga), Some(&ga), Some(&ad), requested, true));
+        ad.actual = Some((day("2026-12-02"), day("2026-12-08")));
+        assert!(!allow_rate(Some(&mapping), Some(&ga), Some(&ga), Some(&ad), requested, true), "shifted range must reject RPM");
+    }
     #[test]
     fn reject_wrong_scope_and_time_zone() {
         let range = (
