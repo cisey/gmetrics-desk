@@ -80,3 +80,7 @@ Denetim 5: GMD-13/14/17 — sabit Rust sürümü, CI action SHA'ları, Windows r
 ## Güncel Windows kabul adayı
 
 [93e88f1 kabul adayı, paket ve doğrulama kanıtı](RC_ACCEPTANCE.md). Bütün normal CI ve aynı ortamda iki temiz EXE karşılaştırması başarılı. Fiziksel kullanıcı kabulü ve açık bağımlılık bakım uyarıları devam ediyor; ayrı derleme işleri arası eşitlik kanıtlanmadı. Main'e birleştirme yok.
+
+## Dördüncü bağımsız denetim
+
+[Son denetim karar özeti ve 27 bulgu takibi](FOURTH_AUDIT_DECISION.md). Dot 93e88f1'i fiziksel kullanıcı kabulüne hazır buldu; test öncesi zorunlu kod düzeltmesi yok. GMD-25/26/27 kabul engeli olmayan açık iyileştirmelerdir. Sabit [Windows kabul adayı](RC_ACCEPTANCE.md) değiştirilmez; main'e merge yalnız fiziksel kabul ve açık kullanıcı onayı sonrası.
