@@ -42,6 +42,31 @@ fn meta_key(r: &Report, range: Range, mode: u8) -> (String, String, Range, u8) {
 fn array<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v[k].as_array().map(Vec::as_slice).unwrap_or(&[])
 }
+fn checked_list<'a>(v: &'a Value, key: &str) -> Result<&'a [Value], String> {
+    if !v.is_object() || v.get("error").is_some() {
+        return Err("Google kaynak listesi şeması geçersiz".into());
+    }
+    match v.get(key) {
+        None => Ok(&[]),
+        Some(items) => items.as_array().map(Vec::as_slice)
+            .filter(|items| items.iter().all(Value::is_object))
+            .ok_or_else(|| "Google kaynak listesi öğeleri geçersiz".into()),
+    }
+}
+fn sc_sites(v: &Value) -> Result<Vec<String>, String> {
+    let mut sites = Vec::new();
+    for entry in checked_list(v, "siteEntry")? {
+        let site = entry["siteUrl"].as_str().filter(|s| !s.is_empty()).ok_or("Search Console site kimliği eksik")?;
+        match entry["permissionLevel"].as_str() {
+            Some("siteOwner" | "siteFullUser" | "siteRestrictedUser") => sites.push(site.to_owned()),
+            Some("siteUnverifiedUser") => {}
+            _ => return Err("Search Console izin düzeyi geçersiz".into()),
+        }
+    }
+    sites.sort();
+    sites.dedup();
+    Ok(sites)
+}
 fn resource(value: &str, prefix: &str) -> Result<(), String> {
     if value.strip_prefix(prefix).is_some_and(|v| {
         !v.is_empty()
@@ -69,76 +94,74 @@ fn send_controlled(
     requests: &mut usize,
     mut token_provider: impl FnMut(bool) -> Result<String, String>,
 ) -> Result<Value, String> {
-        let mut retries = 0;
-        let mut refreshed = false;
-        let mut refresh_next = false;
-        loop {
-            control.check()?;
-            if *requests >= 250 {
-                return Err("Bu işlem için 250 API istek güvenlik sınırı aşıldı".into());
+    let mut retries = 0;
+    let mut refreshed = false;
+    let mut refresh_next = false;
+    loop {
+        control.check()?;
+        if *requests >= 250 {
+            return Err("Bu işlem için 250 API istek güvenlik sınırı aşıldı".into());
+        }
+        let token = token_provider(refresh_next)?;
+        refresh_next = false;
+        control.check()?;
+        *requests += 1;
+        let req = request
+            .try_clone()
+            .ok_or("Google isteği yeniden oluşturulamadı")?;
+        let result = req.bearer_auth(token).send();
+        control.check()?;
+        let response = match result {
+            Ok(r) => r,
+            Err(e)
+                if (e.is_timeout() || e.is_connect()) && retries < request_control::MAX_RETRIES =>
+            {
+                let delay = std::time::Duration::from_secs(1 << retries);
+                retries += 1;
+                control.wait(delay)?;
+                continue;
             }
-            let token = token_provider(refresh_next)?;
-            refresh_next = false;
-            control.check()?;
-            *requests += 1;
-            let req = request
-                .try_clone()
-                .ok_or("Google isteği yeniden oluşturulamadı")?;
-            let result = req.bearer_auth(token).send();
-            control.check()?;
-            let response = match result {
-                Ok(r) => r,
-                Err(e)
-                    if (e.is_timeout() || e.is_connect())
-                        && retries < request_control::MAX_RETRIES =>
-                {
-                    let delay = std::time::Duration::from_secs(1 << retries);
+            Err(_) => return Err("Google API ağ isteği başarısız".into()),
+        };
+        let status = response.status();
+        if status.as_u16() == 401 && !refreshed {
+            refreshed = true;
+            refresh_next = true;
+            continue;
+        }
+        if !status.is_success() {
+            let header = response.headers().get(reqwest::header::RETRY_AFTER);
+            let retry_after = header.and_then(|h| h.to_str().ok());
+            if header.is_none() || retry_after.is_some() {
+                if let Some(delay) = request_control::retry_delay(
+                    status.as_u16(),
+                    retries,
+                    retry_after,
+                    chrono::Utc::now(),
+                ) {
+                    drop(response);
                     retries += 1;
                     control.wait(delay)?;
                     continue;
                 }
-                Err(_) => return Err("Google API ağ isteği başarısız".into()),
-            };
-            let status = response.status();
-            if status.as_u16() == 401 && !refreshed {
-                refreshed = true;
-                refresh_next = true;
-                continue;
             }
-            if !status.is_success() {
-                let header = response.headers().get(reqwest::header::RETRY_AFTER);
-                let retry_after = header.and_then(|h| h.to_str().ok());
-                if header.is_none() || retry_after.is_some() {
-                    if let Some(delay) = request_control::retry_delay(
-                        status.as_u16(),
-                        retries,
-                        retry_after,
-                        chrono::Utc::now(),
-                    ) {
-                        drop(response);
-                        retries += 1;
-                        control.wait(delay)?;
-                        continue;
-                    }
+            return Err(format!(
+                "Google API HTTP {}{}",
+                status.as_u16(),
+                match status.as_u16() {
+                    401 => " — yeniden bağlanın",
+                    403 => " — API erişimi veya izinleri kontrol edin",
+                    429 => " — kota sınırı; daha sonra yeniden deneyin",
+                    _ => "",
                 }
-                return Err(format!(
-                    "Google API HTTP {}{}",
-                    status.as_u16(),
-                    match status.as_u16() {
-                        401 => " — yeniden bağlanın",
-                        403 => " — API erişimi veya izinleri kontrol edin",
-                        429 => " — kota sınırı; daha sonra yeniden deneyin",
-                        _ => "",
-                    }
-                ));
-            }
-            let parsed = response
-                .json()
-                .map_err(|_| "Google API JSON yanıtı okunamadı".to_owned());
-            control.check()?;
-            return parsed;
+            ));
         }
-
+        let parsed = response
+            .json()
+            .map_err(|_| "Google API JSON yanıtı okunamadı".to_owned());
+        control.check()?;
+        return parsed;
+    }
 }
 impl GoogleClient {
     pub fn connect(
@@ -177,17 +200,28 @@ impl GoogleClient {
     ) -> Option<crate::quality::Metadata> {
         self.metadata.get(&meta_key(r, range, mode)).cloned()
     }
-    fn send(&mut self, request: RequestBuilder) -> Result<Value, String> {
+    fn send(&mut self, request: RequestBuilder, scope: &str) -> Result<Value, String> {
         send_controlled(request, &self.control, &mut self.requests, |refresh| {
             if refresh {
                 self.session.invalidate();
             }
-            self.session.token(&self.http).map(str::to_owned)
+            let token = self.session.token(&self.http)?.to_owned();
+            self.session.require_scope(scope)?;
+            Ok(token)
         })
     }
     fn get(&mut self, url: &str, q: &[(String, String)]) -> Result<Value, String> {
         let req = self.http.get(url).query(q);
-        self.send(req)
+        let scope = if url.starts_with(ADMIN) {
+            google::SCOPES[0]
+        } else if url.starts_with(SC) {
+            google::SCOPES[1]
+        } else if url.starts_with(ADS) {
+            google::SCOPES[2]
+        } else {
+            return Err("Bilinmeyen Google hizmeti".into());
+        };
+        self.send(req, scope)
     }
     fn pages(&mut self, url: &str, key: &str, size: u32) -> Result<Vec<Value>, String> {
         let mut out = vec![];
@@ -199,14 +233,10 @@ impl GoogleClient {
                 q.push(("pageToken".into(), next.clone()));
             }
             let v = self.get(url, &q)?;
-            if !v.is_object()
-                || v.get("error").is_some()
-                || v.get(key).is_some_and(|x| !x.is_array())
-                || v.get("nextPageToken").is_some_and(|x| !x.is_string())
-            {
-                return Err("Google kaynak listesi şeması geçersiz".into());
+            out.extend(checked_list(&v, key)?.iter().cloned());
+            if v.get("nextPageToken").is_some_and(|x| !x.is_string()) {
+                return Err("Google sayfa belirteci geçersiz".into());
             }
-            out.extend(array(&v, key).iter().cloned());
             next = v["nextPageToken"].as_str().unwrap_or("").into();
             if next.is_empty() {
                 return Ok(out);
@@ -224,8 +254,14 @@ impl GoogleClient {
         };
         let mut failed = 0;
         let ga = if self.session.scope_allowed(google::SCOPES[0]) {
-            self.pages(&format!("{ADMIN}/accountSummaries"), "accountSummaries", 200)
-        } else { Err("GA4 salt okunur izni verilmedi".into()) };
+            self.pages(
+                &format!("{ADMIN}/accountSummaries"),
+                "accountSummaries",
+                200,
+            )
+        } else {
+            Err("GA4 salt okunur izni verilmedi".into())
+        };
         match ga {
             Ok(items) => {
                 for a in items {
@@ -250,16 +286,12 @@ impl GoogleClient {
         }
         let sc = if self.session.scope_allowed(google::SCOPES[1]) {
             self.get(&format!("{SC}/sites"), &[])
-        } else { Err("Search Console salt okunur izni verilmedi".into()) };
-        match sc {
-            Ok(v) => {
-                out.sites = array(&v, "siteEntry")
-                    .iter()
-                    .filter(|s| s["permissionLevel"] != "siteUnverifiedUser")
-                    .filter_map(|s| s["siteUrl"].as_str().map(str::to_owned))
-                    .collect();
-                out.sites.sort();
-                out.sites.dedup();
+        } else {
+            Err("Search Console salt okunur izni verilmedi".into())
+        };
+        match sc.and_then(|v| sc_sites(&v)) {
+            Ok(sites) => {
+                out.sites = sites;
             }
             Err(e) => {
                 failed += 1;
@@ -268,7 +300,9 @@ impl GoogleClient {
         }
         let ad = if self.session.scope_allowed(google::SCOPES[2]) {
             self.pages(&format!("{ADS}/accounts"), "accounts", 100)
-        } else { Err("AdSense salt okunur izni verilmedi".into()) };
+        } else {
+            Err("AdSense salt okunur izni verilmedi".into())
+        };
         match ad {
             Ok(items) => {
                 for a in items {
@@ -329,7 +363,7 @@ impl GoogleClient {
         for _ in 0..20 {
             body["offset"] = serde_json::json!(offset.to_string());
             let req = self.http.post(format!("{GA}/{prop}:runReport")).json(&body);
-            let v = self.send(req)?;
+            let v = self.send(req, google::SCOPES[0])?;
             google::validate_ga(&v, r.dims, r.metrics, prev.is_some())?;
             let page_meta = google::ga_metadata(&v);
             if let Some(m) = report_meta.as_mut() {
@@ -415,7 +449,7 @@ impl GoogleClient {
         for page in 0..20 {
             body["startRow"] = serde_json::json!(page * 5000);
             let req = self.http.post(url.clone()).json(&body);
-            let v = self.send(req)?;
+            let v = self.send(req, google::SCOPES[1])?;
             for (k, values) in google::parse_sc(&v, dims)? {
                 if out.insert(k, values).is_some() {
                     return Err("Search Console sayfalama sırasında yinelenen satır".into());
@@ -459,15 +493,7 @@ impl GoogleClient {
         let query = google::ad_query(r.dims, r.metrics, range, site, r.order_dim);
         let v = self.get(&format!("{ADS}/{account}/reports:generate"), &query)?;
         google::validate_ad(&v, r.dims, r.metrics)?;
-        if v["totalMatchedRows"]
-            .as_u64()
-            .or_else(|| v["totalMatchedRows"].as_str()?.parse().ok())
-            .unwrap_or(0)
-            > array(&v, "rows").len() as u64
-            && !r.dims.is_empty()
-        {
-            return Err("AdSense raporu satır sınırını aştı".into());
-        }
+        google::validate_ad_row_count(&v, r.dims.is_empty())?;
         let rows = google::parse_ad(&v, r.dims.len(), r.metrics.len())?;
         let meta = google::ad_metadata(&v, self.ad_zones.get(account).cloned(), range);
         self.metadata.insert(meta_key(r, range, 0), meta);
@@ -497,12 +523,17 @@ mod transport_regressions {
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpListener,
-        sync::{atomic::{AtomicBool, Ordering}, Arc},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
         thread,
         time::{Duration, Instant},
     };
     // A finite loopback script. No real credentials, DNS or Google endpoint.
-    fn server(replies: Vec<(u16, &'static str, &'static str)>) -> (String, thread::JoinHandle<Vec<String>>) {
+    fn server(
+        replies: Vec<(u16, &'static str, &'static str)>,
+    ) -> (String, thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}/fixture", listener.local_addr().unwrap());
@@ -513,16 +544,25 @@ mod transport_regressions {
                 let mut stream = loop {
                     match listener.accept() {
                         Ok((s, _)) => break s,
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            thread::sleep(Duration::from_millis(5))
+                        }
                         Err(e) => panic!("fixture did not receive request: {e}"),
                     }
                 };
-                stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
                 let mut reader = BufReader::new(&mut stream);
                 let mut request = String::new();
                 loop {
                     let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
                     request.push_str(&line);
                 }
                 received.push(request);
@@ -532,43 +572,78 @@ mod transport_regressions {
         });
         (url, handle)
     }
-    fn run(url: &str, control: &Control, count: &mut usize, token: impl FnMut(bool) -> Result<String,String>) -> Result<Value,String> {
-        let http = Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+    fn run(
+        url: &str,
+        control: &Control,
+        count: &mut usize,
+        token: impl FnMut(bool) -> Result<String, String>,
+    ) -> Result<Value, String> {
+        let http = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
         send_controlled(http.get(url), control, count, token)
     }
     #[test]
     fn http_retry_then_refresh_then_success() {
-        let (url, handle) = server(vec![(429,"Retry-After: 0\r\n","{}"),(401,"","{}"),(503,"Retry-After: 0\r\n","{}"),(200,"",r#"{"ok":true}"#)]);
+        let (url, handle) = server(vec![
+            (429, "Retry-After: 0\r\n", "{}"),
+            (401, "", "{}"),
+            (503, "Retry-After: 0\r\n", "{}"),
+            (200, "", r#"{"ok":true}"#),
+        ]);
         let mut count = 0;
         let mut refreshed = false;
         let mut refreshes = 0;
         let value = run(&url, &Control::default(), &mut count, |refresh| {
-            if refresh { refreshed = true; refreshes += 1; }
-            Ok(if refreshed {"fixture-new"} else {"fixture-old"}.into())
-        }).unwrap();
+            if refresh {
+                refreshed = true;
+                refreshes += 1;
+            }
+            Ok(if refreshed {
+                "fixture-new"
+            } else {
+                "fixture-old"
+            }
+            .into())
+        })
+        .unwrap();
         assert_eq!(value["ok"], true);
         assert_eq!(count, 4);
         assert_eq!(refreshes, 1);
         let requests = handle.join().unwrap();
-        assert!(requests[..2].iter().all(|s| s.to_ascii_lowercase().contains("authorization: bearer fixture-old")));
-        assert!(requests[2..].iter().all(|s| s.to_ascii_lowercase().contains("authorization: bearer fixture-new")));
+        assert!(requests[..2].iter().all(|s| s
+            .to_ascii_lowercase()
+            .contains("authorization: bearer fixture-old")));
+        assert!(requests[2..].iter().all(|s| s
+            .to_ascii_lowercase()
+            .contains("authorization: bearer fixture-new")));
     }
     #[test]
     fn http_retry_exhaustion_and_long_retry_after() {
-        let (url, handle) = server(vec![(429,"Retry-After: 0\r\n","{}");3]);
+        let (url, handle) = server(vec![(429, "Retry-After: 0\r\n", "{}"); 3]);
         let mut count = 0;
-        assert!(run(&url, &Control::default(), &mut count, |_| Ok("fixture".into())).unwrap_err().contains("429"));
+        assert!(run(&url, &Control::default(), &mut count, |_| Ok(
+            "fixture".into()
+        ))
+        .unwrap_err()
+        .contains("429"));
         assert_eq!(count, 3);
         assert_eq!(handle.join().unwrap().len(), 3);
-        let (url, handle) = server(vec![(429,"Retry-After: 120\r\n","{}")]);
+        let (url, handle) = server(vec![(429, "Retry-After: 120\r\n", "{}")]);
         let mut count = 0;
-        assert!(run(&url, &Control::default(), &mut count, |_| Ok("fixture".into())).unwrap_err().contains("429"));
+        assert!(run(&url, &Control::default(), &mut count, |_| Ok(
+            "fixture".into()
+        ))
+        .unwrap_err()
+        .contains("429"));
         assert_eq!(count, 1);
         assert_eq!(handle.join().unwrap().len(), 1);
     }
     #[test]
     fn http_cancel_during_retry_wait() {
-        let (url, handle) = server(vec![(503,"Retry-After: 5\r\n","{}")]);
+        let (url, handle) = server(vec![(503, "Retry-After: 5\r\n", "{}")]);
         let flag = Arc::new(AtomicBool::new(false));
         let control = Control::new(flag.clone());
         let canceller = thread::spawn(move || {
@@ -578,18 +653,44 @@ mod transport_regressions {
         });
         let start = Instant::now();
         let mut count = 0;
-        assert_eq!(run(&url, &control, &mut count, |_| Ok("fixture".into())), Err(request_control::CANCELLED.into()));
+        assert_eq!(
+            run(&url, &control, &mut count, |_| Ok("fixture".into())),
+            Err(request_control::CANCELLED.into())
+        );
         canceller.join().unwrap();
         assert_eq!(count, 1);
         assert!(start.elapsed() < Duration::from_secs(4));
     }
     #[test]
     fn http_forbidden_and_budget_are_not_retried() {
-        let (url, handle) = server(vec![(403,"","{}")]);
+        let (url, handle) = server(vec![(403, "", "{}")]);
         let mut count = 249;
-        assert!(run(&url, &Control::default(), &mut count, |_| Ok("fixture".into())).unwrap_err().contains("403"));
+        assert!(run(&url, &Control::default(), &mut count, |_| Ok(
+            "fixture".into()
+        ))
+        .unwrap_err()
+        .contains("403"));
         assert_eq!(count, 250);
         assert_eq!(handle.join().unwrap().len(), 1);
-        assert!(run(&url, &Control::default(), &mut count, |_| panic!("budget must prevent token call")).unwrap_err().contains("250"));
+        assert!(run(&url, &Control::default(), &mut count, |_| panic!(
+            "budget must prevent token call"
+        ))
+        .unwrap_err()
+        .contains("250"));
+    }
+}
+
+#[cfg(test)]
+mod resource_schema_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn sc_list_distinguishes_empty_verified_and_invalid() {
+        assert!(sc_sites(&json!({})).unwrap().is_empty());
+        assert!(sc_sites(&json!({"siteEntry":{}})).is_err());
+        assert!(sc_sites(&json!({"siteEntry":[{"siteUrl":"sc-domain:example.com"}]})).is_err());
+        assert!(sc_sites(&json!({"siteEntry":[{"permissionLevel":"siteOwner"}]})).is_err());
+        assert_eq!(sc_sites(&json!({"siteEntry":[{"siteUrl":"sc-domain:example.com","permissionLevel":"siteOwner"},{"siteUrl":"sc-domain:other.com","permissionLevel":"siteUnverifiedUser"}]})).unwrap(), vec!["sc-domain:example.com"]);
+        assert!(checked_list(&json!({"accounts":[null]}), "accounts").is_err());
     }
 }

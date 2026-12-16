@@ -94,7 +94,10 @@ fn exchange(http: &Client, form: &[(&str, &str)]) -> Result<TokenResponse, Strin
         return Err("Google erişim anahtarı boş".into());
     }
     if let Some(s) = &t.scope {
-        if !SCOPES.iter().any(|scope| s.split_whitespace().any(|value| value == *scope)) {
+        if !SCOPES
+            .iter()
+            .any(|scope| s.split_whitespace().any(|value| value == *scope))
+        {
             return Err("İstenen salt okunur Google izinlerinden hiçbiri verilmedi".into());
         }
     }
@@ -126,7 +129,9 @@ impl Session {
                 + Duration::from_secs(t.expires_in.unwrap_or(3600).min(86400).saturating_sub(60)),
             remember: false,
             origin,
-            granted: t.scope.map(|s| s.split_whitespace().map(str::to_owned).collect()),
+            granted: t
+                .scope
+                .map(|s| s.split_whitespace().map(str::to_owned).collect()),
         }
     }
     pub fn origin(&self) -> SessionOrigin {
@@ -134,7 +139,16 @@ impl Session {
     }
     pub fn scope_allowed(&self, scope: &str) -> bool {
         // A refresh response may omit scope. Unknown grants are checked by the service itself.
-        self.granted.as_ref().is_none_or(|scopes| scopes.iter().any(|s| s == scope))
+        self.granted
+            .as_ref()
+            .is_none_or(|scopes| scopes.iter().any(|s| s == scope))
+    }
+    pub fn require_scope(&self, scope: &str) -> Result<(), String> {
+        if self.scope_allowed(scope) {
+            Ok(())
+        } else {
+            Err("Bu Google hizmetinin salt okunur izni verilmedi veya geri alındı".into())
+        }
     }
     pub fn invalidate(&mut self) {
         self.expires = Instant::now();
@@ -147,7 +161,9 @@ impl Session {
                 .ok_or("Oturum süresi doldu. Yeniden bağlanın.")?;
             let t = refresh(http, &self.config, r)?;
             self.access = t.access_token;
-            if let Some(s) = t.scope { self.granted = Some(s.split_whitespace().map(str::to_owned).collect()); }
+            if let Some(s) = t.scope {
+                self.granted = Some(s.split_whitespace().map(str::to_owned).collect());
+            }
             if let Some(new) = t.refresh_token {
                 self.refresh = Some(new);
                 if self.remember {
@@ -248,8 +264,11 @@ pub fn connect(
                 control.check()?;
                 return Ok(remembered(
                     {
-                        let mut session = Session::new(config, t, Some(old.refresh_token), SessionOrigin::Python);
-                        if session.granted.is_none() { session.granted = Some(old.scopes); }
+                        let mut session =
+                            Session::new(config, t, Some(old.refresh_token), SessionOrigin::Python);
+                        if session.granted.is_none() {
+                            session.granted = Some(old.scopes);
+                        }
                         session
                     },
                     remember,
@@ -427,8 +446,16 @@ mod partial_grant_tests {
     use super::*;
     #[test]
     fn single_service_grant_does_not_claim_other_permissions() {
-        let config = Installed { client_id: "fixture".into(), client_secret: "fixture".into() };
-        let response = TokenResponse { access_token: "fixture".into(), refresh_token: None, expires_in: Some(3600), scope: Some(SCOPES[1].into()) };
+        let config = Installed {
+            client_id: "fixture".into(),
+            client_secret: "fixture".into(),
+        };
+        let response = TokenResponse {
+            access_token: "fixture".into(),
+            refresh_token: None,
+            expires_in: Some(3600),
+            scope: Some(SCOPES[1].into()),
+        };
         let session = Session::new(config, response, None, SessionOrigin::Browser);
         assert!(session.scope_allowed(SCOPES[1]));
         assert!(!session.scope_allowed(SCOPES[0]));

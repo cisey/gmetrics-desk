@@ -636,3 +636,29 @@ mod restriction_tests {
         .restricted("sessions"));
     }
 }
+
+pub fn validate_ad_row_count(v: &Value, summary: bool) -> Result<(), String> {
+    let rows = response_rows(v)?;
+    let total = match v.get("totalMatchedRows") {
+        Some(n) => n.as_u64().or_else(|| n.as_str()?.parse().ok()).ok_or("AdSense toplam satır sayısı geçersiz")?,
+        None if rows.is_empty() && v.get("totals").is_none() => 0,
+        None => return Err("AdSense toplam satır sayısı eksik".into()),
+    };
+    if total != rows.len() as u64 || (summary && rows.len() > 1) {
+        return Err("AdSense toplam satır sayısı ile dönen satırlar uyuşmuyor".into());
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod report_count_tests {
+    use super::*;
+    #[test]
+    fn ad_count_rejects_truncated_and_inconsistent_reports() {
+        assert!(validate_ad_row_count(&json!({"totalMatchedRows":"0"}), false).is_ok());
+        assert!(validate_ad_row_count(&json!({"totalMatchedRows":"2","rows":[{}]}), false).is_err());
+        assert!(validate_ad_row_count(&json!({"totalMatchedRows":"0","rows":[{}]}), false).is_err());
+        assert!(validate_ad_row_count(&json!({"totalMatchedRows":"bad","rows":[{}]}), false).is_err());
+        assert!(validate_ad_row_count(&json!({"totalMatchedRows":"2","rows":[{},{}]}), true).is_err());
+        assert!(validate_ad_row_count(&json!({"totalMatchedRows":"1","rows":[{}]}), true).is_ok());
+    }
+}
