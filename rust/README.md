@@ -43,3 +43,5 @@ Kaynaklar: https://developers.google.com/identity/protocols/oauth2/native-app ; 
 7. Resmi Google REST belgeleriyle Search Console uç noktası eşleştirildi. Search Console veri kapsamı ve AD+GA saat dilimi/tüm hesap uyarıları rapor ve Markdown'da gösterilir; ekranda alınmış raporun gerçek tarih aralığı görünür. Release EXE çevrimdışı --self-test ile CI'da çalıştırılır; Python temel test paketi ayrı CI işi olarak korunur. Bu denetimler canlı Google hesabını doğrulamaz.
 
 API kaynakları: https://developers.google.com/webmaster-tools/v1/searchanalytics/query ; https://developers.google.com/analytics/devguides/reporting/data/v1/rest/v1beta/properties/runReport ; https://developers.google.com/adsense/management/reference/rest/v2/accounts.reports/generate
+
+8. Önceki Windows paketi (23d025c) ZIP ve SHA256 olarak doğrulandı. Python temel testleri 12/12 başarılı; f53776a Rust test adımı da başarılı, release/self-test sonucu ayrıca izlenir. Çıktı klasörü doğrulaması, CI önbelleği, paket commit kimliği ve bağımlılık kilidini gözden geçirerek depoya alma için salt okunur ayrı iş akışı eklendi. Kilit dosyası henüz depoya yazılmadı; lock varsa CI artık onu yeniden üretmez.

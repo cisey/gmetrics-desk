@@ -1,0 +1,28 @@
+name: Resolve Rust lockfile for review
+on:
+  push:
+    branches: [rust-migration]
+    paths: ['rust/Cargo.toml', '.github/workflows/rust-lock-capture.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve and print public dependency lock
+        run: |
+          if [ ! -f Cargo.lock ]; then cargo generate-lockfile; fi
+          echo GMETRICS_LOCK_BEGIN
+          cat Cargo.lock
+          echo GMETRICS_LOCK_END
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gmetrics-cargo-lock
+          path: rust/Cargo.lock
+          if-no-files-found: error

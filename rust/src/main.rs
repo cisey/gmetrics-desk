@@ -69,10 +69,12 @@ impl Desk{
         let order=if let Some(t)=self.table(){let mut order:Vec<_>=(0..t.rows.len()).collect();if let Some((i,asc))=self.sort{order.sort_by(|a,b|{let c=match(t.rows[*a].get(i),t.rows[*b].get(i)){(Some(a),Some(b))=>cmp(a,b),_=>Ordering::Equal};if asc{c}else{c.reverse()}});}order}else{vec![]};self.order=order;
     }
     fn save_csv(&mut self){
+        if self.out.trim().is_empty(){self.status="Çıktı klasörü boş olamaz.".into();return;}
         let result=match(self.selected.as_ref(),self.table()){(Some(n),Some(t))=>export::csv(&PathBuf::from(&self.out),n,t),_=>Err("Geçerli tablo seçin.".into())};
         self.status=match result{Ok(p)=>format!("CSV kaydedildi: {}",p.display()),Err(e)=>e};
     }
     fn save_all(&mut self){
+        if self.out.trim().is_empty(){self.status="Çıktı klasörü boş olamaz.".into();return;}
         let result=self.snapshot.as_ref().ok_or_else(||"Rapor yok".to_owned()).and_then(|s|export::all(&PathBuf::from(&self.out),&self.tables,s));
         self.status=match result{Ok(p)=>format!("Markdown kaydedildi: {}",p.display()),Err(e)=>e};
     }
@@ -89,8 +91,10 @@ impl eframe::App for Desk{
                 if ui.checkbox(&mut self.theme_dark,"Koyu tema").changed(){ctx.set_visuals(if self.theme_dark{egui::Visuals::dark()}else{egui::Visuals::light()});}
                 if ui.add_enabled(idle&&self.worker_alive,egui::Button::new(if self.connected{"Bağlantıyı kes"}else{"Google'a bağlan"})).clicked(){
                     if self.connected{self.send(Command::Disconnect,Busy::Disconnect);}else{
-                        let dir=PathBuf::from(&self.dir);
-                        if dir.join("client_secret.json").is_file(){let remember=self.cfg.remember;let reuse_python=self.cfg.reuse_python;
+                        let dir=PathBuf::from(self.dir.trim());
+                        if dir.join("client_secret.json").is_file(){
+                            self.dir=dir.display().to_string();
+                            if self.tables.is_empty(){self.out=dir.join("ciktilar").display().to_string();}let remember=self.cfg.remember;let reuse_python=self.cfg.reuse_python;
                             let (cfg,warning)=Settings::load(&dir);if cfg.prop!=NONE||dir.join("ayarlar-rust.json").exists()||dir.join("ayarlar.json").exists(){self.cfg=cfg;}
                             self.cfg.remember=remember;self.cfg.reuse_python=reuse_python;
                             self.status=warning.unwrap_or_else(||"Google bağlantısı açılıyor…".into());
@@ -154,7 +158,11 @@ impl eframe::App for Desk{
                 let can_csv=idle&&self.table().is_some();let can_all=idle&&!self.tables.is_empty()&&self.snapshot.is_some();
                 if ui.add_enabled(can_csv,egui::Button::new("CSV kaydet")).clicked(){self.save_csv();}
                 if ui.add_enabled(can_all,egui::Button::new("Tümünü Markdown kaydet")).clicked(){self.save_all();}
-                if ui.button("Klasörü aç").clicked(){if open::that(&self.out).is_err(){self.status="Çıktı klasörü açılamadı.".into();}}
+                if ui.button("Klasörü aç").clicked(){
+                    let path=PathBuf::from(self.out.trim());
+                    if self.out.trim().is_empty()||!path.is_dir(){self.status="Önce geçerli bir çıktı klasörü seçin veya rapor kaydedin.".into();}
+                    else if open::that(&path).is_err(){self.status="Çıktı klasörü açılamadı.".into();}
+                }
             });
             ui.label(&self.status);
         });

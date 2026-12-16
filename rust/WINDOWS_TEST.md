@@ -24,3 +24,5 @@ Ek çevrimdışı kontrol (PowerShell):
     $p.ExitCode
 
 0 başarılıdır. Bu kontrol gerçek OAuth veya pencere davranışını test etmez. Search Console ayrıntı satırları eksik olabilir; AD+GA için her iki kaynağın saat dilimini ve AdSense site kapsamını doğrulayın.
+
+Yeni paketlerde BUILD_COMMIT.txt dosyası derlenen kaynak commit'ini gösterir. Test sonucu bildirirken bu kimliği ekleyin.
