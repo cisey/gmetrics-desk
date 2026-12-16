@@ -24,7 +24,7 @@ pub enum Command {
 pub enum Event {
     Connected(Resources),
     Report(ReportResult),
-    Finished { complete: bool },
+    Finished { complete: bool, warnings: Vec<String> },
     Failed(String),
     Disconnected,
 }
@@ -85,7 +85,7 @@ impl Worker {
                                     let _ = tx.send(Event::Report(r));
                                 },
                             );
-                            if tx.send(Event::Finished { complete }).is_err() {
+                            if tx.send(Event::Finished { complete, warnings: c.take_session_warnings() }).is_err() {
                                 break;
                             }
                         } else if tx

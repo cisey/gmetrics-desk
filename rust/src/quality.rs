@@ -11,6 +11,7 @@ pub struct Metadata {
     pub restricted_metrics: std::collections::BTreeSet<String>,
     pub unknown_restriction: bool,
     pub truncated_ranges: Vec<Range>,
+    pub sc_aggregation: Option<String>,
 }
 impl Metadata {
     pub fn restricted(&self, name: &str) -> bool {
@@ -18,7 +19,7 @@ impl Metadata {
     }
 }
 pub fn comparable_periods(current: Option<&Metadata>, previous: Option<&Metadata>) -> bool {
-    matches!((current, previous), (Some(c), Some(p)) if !c.partial && !p.partial && c.zone.is_some() && c.zone == p.zone)
+    matches!((current, previous), (Some(c), Some(p)) if !c.partial && !p.partial && c.zone.is_some() && c.zone == p.zone && c.sc_aggregation == p.sc_aggregation)
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScopeMapping {
@@ -262,5 +263,31 @@ mod scope_diagnostic_tests {
         assert!(scope_issue("sc-domain:example.com", "(Tüm hesap)")
             .unwrap()
             .contains("tüm hesap"));
+    }
+}
+
+#[cfg(test)]
+mod third_audit_period_tests {
+    use super::*;
+    #[test]
+    fn reject_partial_previous_period() {
+        let current = Metadata { zone: Some("Europe/Istanbul".into()), ..Default::default() };
+        let previous = Metadata { partial: true, ..current.clone() };
+        assert!(comparable_periods(Some(&current), Some(&current)));
+        assert!(!comparable_periods(Some(&current), Some(&previous)), "partial previous period must reject comparison");
+    }
+    #[test]
+    fn reject_different_period_zones() {
+        let current = Metadata { zone: Some("Europe/Istanbul".into()), ..Default::default() };
+        let previous = Metadata { zone: Some("America/Los_Angeles".into()), ..current.clone() };
+        assert!(comparable_periods(Some(&current), Some(&current)));
+        assert!(!comparable_periods(Some(&current), Some(&previous)), "different period zones must reject comparison");
+    }
+    #[test]
+    fn reject_different_search_aggregation() {
+        let current = Metadata { zone: Some("America/Los_Angeles".into()), sc_aggregation: Some("byProperty".into()), ..Default::default() };
+        let previous = Metadata { sc_aggregation: Some("byPage".into()), ..current.clone() };
+        assert!(comparable_periods(Some(&current), Some(&current)));
+        assert!(!comparable_periods(Some(&current), Some(&previous)));
     }
 }

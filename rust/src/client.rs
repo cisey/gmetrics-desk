@@ -34,7 +34,29 @@ pub struct GoogleClient {
     metadata: BTreeMap<(String, String, Range, u8), crate::quality::Metadata>,
     control: Control,
     requests: usize,
-    sc_days: BTreeMap<(String, Range), Result<Rows, String>>,
+    sc_days: BTreeMap<(String, Range), Result<ScBatch, String>>,
+}
+#[derive(Clone)]
+struct ScBatch {
+    rows: Rows,
+    aggregation: Option<String>,
+    unknown_aggregation: bool,
+}
+impl ScBatch {
+    fn observe_aggregation(&mut self, v: &Value, nonempty: bool, page: usize) -> Result<(), String> {
+        match v.get("responseAggregationType") {
+            Some(value) => {
+                let kind = value.as_str().filter(|s| matches!(*s, "byPage" | "byProperty")).ok_or("Search Console toplama türü geçersiz veya desteklenmiyor")?;
+                if self.aggregation.as_deref().is_some_and(|old| old != kind) {
+                    return Err("Search Console sayfaları arasında toplama türü değişti".into());
+                }
+                self.aggregation = Some(kind.to_owned());
+            }
+            None if nonempty || page == 0 => self.unknown_aggregation = true,
+            None => {} // A legitimate terminal empty page need not repeat metadata.
+        }
+        Ok(())
+    }
 }
 fn meta_key(r: &Report, range: Range, mode: u8) -> (String, String, Range, u8) {
     (format!("{:?}", r.source), r.name.into(), range, mode)
@@ -194,6 +216,9 @@ impl GoogleClient {
             warnings,
         ))
     }
+    pub fn take_session_warnings(&mut self) -> Vec<String> {
+        self.session.take_warnings()
+    }
     pub fn clear_metadata(&mut self) {
         self.metadata.clear();
         self.sc_days.clear();
@@ -346,6 +371,7 @@ impl GoogleClient {
             }
         }
         self.control.check()?;
+        out.warnings.extend(self.take_session_warnings());
         if failed == 3 {
             return Err(out.warnings.join(" · "));
         }
@@ -453,18 +479,22 @@ impl GoogleClient {
         }
         Err("GA4 raporu sayfalama sınırını aştı; daha kısa dönem seçin".into())
     }
-    fn sc_rows(&mut self, site: &str, dims: &[&str], range: Range) -> Result<Rows, String> {
+    fn sc_rows(&mut self, site: &str, dims: &[&str], range: Range) -> Result<ScBatch, String> {
         let mut body = google::sc_body(dims, range);
         let url = sc_url(site)?;
-        let mut out = Rows::new();
+        let mut out = ScBatch { rows: Rows::new(), aggregation: None, unknown_aggregation: false };
         for page in 0..20 {
             body["startRow"] = serde_json::json!(page * 5000);
             let req = self.http.post(url.clone()).json(&body);
             let v = self.send(req, google::SCOPES[1])?;
             let rows = google::parse_sc(&v, dims)?;
             google::validate_date_rows(&rows, dims, range)?;
+            out.observe_aggregation(&v, !rows.is_empty(), page)?;
+            if dims.contains(&"page") && out.aggregation.as_deref() == Some("byProperty") {
+                return Err("Search Console sayfa kırılımında mülk bazlı toplama bildirildi".into());
+            }
             for (k, values) in rows {
-                if out.insert(k, values).is_some() {
+                if out.rows.insert(k, values).is_some() {
                     return Err("Search Console sayfalama sırasında yinelenen satır".into());
                 }
             }
@@ -481,12 +511,27 @@ impl GoogleClient {
             self.sc_days.insert(key.clone(), days);
         }
         let days = self.sc_days.get(&key).expect("cached date probe");
-        let mut meta = google::sc_coverage(days.as_ref().ok(), range);
-        let rows = if r.dims == ["date"] {
+        let mut meta = google::sc_coverage(days.as_ref().ok().map(|b| &b.rows), range);
+        let day_scope = days.as_ref().ok().map(|b| (b.aggregation.clone(), b.unknown_aggregation));
+        let batch = if r.dims == ["date"] {
             days.clone()?
         } else {
             self.sc_rows(site, r.dims, range)?
         };
+        let grouping = batch.aggregation.as_deref().unwrap_or("bilinmiyor");
+        meta.notes.push(format!("Search Console rapor toplama türü: {grouping}; ayrıntı satırları tüm sorgu toplamı değildir."));
+        if batch.unknown_aggregation || batch.aggregation.is_none() {
+            meta.partial = true;
+            meta.notes.push("Search Console toplama türü eksik; dönem karşılaştırması yapılmaz.".into());
+        }
+        if let Some((scope, unknown)) = day_scope {
+            meta.notes.push(format!("Gün kapsamı kontrolünün toplama türü: {}.", scope.as_deref().unwrap_or("bilinmiyor")));
+            if unknown || scope.is_none() {
+                meta.partial = true;
+            }
+        }
+        meta.sc_aggregation = batch.aggregation.clone();
+        let rows = batch.rows;
         if rows.is_empty() {
             meta.partial = true;
             meta.notes
@@ -710,5 +755,24 @@ mod resource_schema_tests {
         assert!(sc_sites(&json!({"siteEntry":[{"permissionLevel":"siteOwner"}]})).is_err());
         assert_eq!(sc_sites(&json!({"siteEntry":[{"siteUrl":"sc-domain:example.com","permissionLevel":"siteOwner"},{"siteUrl":"sc-domain:other.com","permissionLevel":"siteUnverifiedUser"}]})).unwrap(), vec!["sc-domain:example.com"]);
         assert!(checked_list(&json!({"accounts":[null]}), "accounts").is_err());
+    }
+}
+
+#[cfg(test)]
+mod sc_aggregation_regressions {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn stable_empty_unknown_and_changed_aggregation() {
+        let mut batch = ScBatch { rows: Rows::new(), aggregation: None, unknown_aggregation: false };
+        batch.observe_aggregation(&json!({"responseAggregationType":"byProperty"}), true, 0).unwrap();
+        batch.observe_aggregation(&json!({"responseAggregationType":"byProperty"}), true, 1).unwrap();
+        batch.observe_aggregation(&json!({}), false, 2).unwrap();
+        assert_eq!(batch.aggregation.as_deref(), Some("byProperty"));
+        assert!(!batch.unknown_aggregation);
+        assert!(batch.observe_aggregation(&json!({"responseAggregationType":"byPage"}), true, 3).is_err());
+        assert!(batch.observe_aggregation(&json!({"responseAggregationType":12}), true, 3).is_err());
+        batch.observe_aggregation(&json!({}), true, 3).unwrap();
+        assert!(batch.unknown_aggregation);
     }
 }

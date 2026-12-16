@@ -65,6 +65,9 @@ pub struct Session {
     remember: bool,
     origin: SessionOrigin,
     granted: Option<Vec<String>>,
+    vault_dirty: bool,
+    vault_attempts: u8,
+    warnings: Vec<String>,
 }
 fn random() -> String {
     let mut bytes = [0u8; 32];
@@ -132,6 +135,9 @@ impl Session {
             granted: t
                 .scope
                 .map(|s| s.split_whitespace().map(str::to_owned).collect()),
+            vault_dirty: false,
+            vault_attempts: 0,
+            warnings: Vec::new(),
         }
     }
     pub fn origin(&self) -> SessionOrigin {
@@ -153,28 +159,50 @@ impl Session {
     pub fn invalidate(&mut self) {
         self.expires = Instant::now();
     }
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings)
+    }
     pub fn token(&mut self, http: &Client) -> Result<&str, String> {
+        self.token_with(|config, old| refresh(http, config, old), crate::credential::store)
+    }
+    fn token_with(
+        &mut self,
+        mut refresh_token: impl FnMut(&Installed, &str) -> Result<TokenResponse, String>,
+        mut store: impl FnMut(&str, &str) -> Result<(), String>,
+    ) -> Result<&str, String> {
         if Instant::now() >= self.expires {
-            let r = self
-                .refresh
-                .as_deref()
-                .ok_or("Oturum süresi doldu. Yeniden bağlanın.")?;
-            let t = refresh(http, &self.config, r)?;
+            let old = self.refresh.as_deref().ok_or("Oturum süresi doldu. Yeniden bağlanın.")?;
+            let t = refresh_token(&self.config, old)?;
             self.access = t.access_token;
+            self.expires = Instant::now()
+                + Duration::from_secs(t.expires_in.unwrap_or(3600).min(86400).saturating_sub(60));
             if let Some(s) = t.scope {
                 self.granted = Some(s.split_whitespace().map(str::to_owned).collect());
             }
-            if let Some(new) = t.refresh_token {
+            if let Some(new) = t.refresh_token.filter(|s| !s.is_empty()) {
                 self.refresh = Some(new);
-                if self.remember {
-                    crate::credential::store(
-                        &self.config.client_id,
-                        self.refresh.as_deref().unwrap_or(""),
-                    )?;
+                self.vault_dirty = self.remember;
+                self.vault_attempts = 0;
+            }
+        }
+        // A persistence failure cannot invalidate the usable access token.
+        // One immediate write and one retry on a subsequent token request.
+        if self.vault_dirty && self.vault_attempts < 2 {
+            self.vault_attempts += 1;
+            if let Some(r) = self.refresh.as_deref() {
+                if store(&self.config.client_id, r).is_ok() {
+                    self.vault_dirty = false;
+                    if self.vault_attempts > 1 {
+                        self.warnings.push("Windows oturum kaydı yeniden yazıldı.".into());
+                    }
+                } else {
+                    self.warnings.push(if self.vault_attempts == 1 {
+                        "Windows oturum kaydı yazılamadı; mevcut giriş kullanılabilir. Bir kez yeniden denenecek.".into()
+                    } else {
+                        "Windows oturum kaydı güncellenemedi. Eski kayıt geçersiz olabilir; uygulamayı yeniden açınca yeni tarayıcı girişi gerekebilir.".into()
+                    });
                 }
             }
-            self.expires = Instant::now()
-                + Duration::from_secs(t.expires_in.unwrap_or(3600).min(86400).saturating_sub(60));
         }
         Ok(&self.access)
     }
@@ -462,5 +490,40 @@ mod partial_grant_tests {
         assert!(session.scope_allowed(SCOPES[1]));
         assert!(!session.scope_allowed(SCOPES[0]));
         assert!(!session.scope_allowed(SCOPES[2]));
+    }
+}
+
+#[cfg(test)]
+mod refresh_vault_regressions {
+    use super::*;
+    #[test]
+    fn failed_vault_write_keeps_access_and_limits_retries() {
+        let config = Installed { client_id: "fixture".into(), client_secret: "fixture".into() };
+        let initial = TokenResponse { access_token: "old-access".into(), refresh_token: Some("old-refresh".into()), expires_in: Some(0), scope: Some(SCOPES.join(" ")) };
+        let mut session = Session::new(config, initial, None, SessionOrigin::WindowsVault);
+        session.remember = true;
+        let mut refreshes = 0;
+        let mut writes = 0;
+        for _ in 0..3 {
+            let access = session.token_with(
+                |_, old| {
+                    assert_eq!(old, "old-refresh");
+                    refreshes += 1;
+                    Ok(TokenResponse { access_token: "new-access".into(), refresh_token: Some("new-refresh".into()), expires_in: Some(3600), scope: Some(SCOPES[1].into()) })
+                },
+                |_, token| {
+                    assert_eq!(token, "new-refresh");
+                    writes += 1;
+                    Err("fixture vault blocked".into())
+                }
+            ).unwrap();
+            assert_eq!(access, "new-access");
+        }
+        assert_eq!(refreshes, 1);
+        assert_eq!(writes, 2);
+        assert_eq!(session.take_warnings().len(), 2);
+        assert!(session.require_scope(SCOPES[1]).is_ok());
+        assert!(session.require_scope(SCOPES[0]).is_err());
+        assert!(session.require_scope(SCOPES[2]).is_err());
     }
 }

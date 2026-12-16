@@ -252,7 +252,7 @@ impl Desk {
                         self.reorder();
                     }
                 }
-                Ok(Event::Finished { complete }) => {
+                Ok(Event::Finished { complete, warnings }) => {
                     self.busy = Busy::Idle;
                     self.cancel_requested = false;
                     if let Some(s) = self.snapshot.as_mut() {
@@ -265,6 +265,9 @@ impl Desk {
                         self.tables.len() - failures,
                         failures
                     );
+                    if !warnings.is_empty() {
+                        self.status.push_str(&format!(" · {}", warnings.join(" · ")));
+                    }
                 }
                 Ok(Event::Failed(e)) => {
                     if self.busy == Busy::Connect {
