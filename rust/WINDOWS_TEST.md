@@ -17,3 +17,10 @@ SHA256SUMS.txt yürütülebilir dosyanın kontrol toplamını içerir. PowerShel
 İmzalanmamış geliştirme derlemesidir. Windows uyarısı çıkarsa dosya kaynağını ve hash değerini kontrol edin. Güvenlik yazılımını kapatmayın.
 
 Henüz gerçek Google hesabı ile doğrulanmamıştır; onaydan önce main ile birleştirmeyin. Raporları veya kimlik bilgilerini GitHub'a yüklemeyin.
+
+Ek çevrimdışı kontrol (PowerShell):
+
+    $p = Start-Process .\gmetrics-desk.exe -ArgumentList '--self-test' -Wait -PassThru
+    $p.ExitCode
+
+0 başarılıdır. Bu kontrol gerçek OAuth veya pencere davranışını test etmez. Search Console ayrıntı satırları eksik olabilir; AD+GA için her iki kaynağın saat dilimini ve AdSense site kapsamını doğrulayın.

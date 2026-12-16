@@ -172,6 +172,11 @@ impl eframe::App for Desk{
         egui::CentralPanel::default().show(ctx,|ui|{
             if let Some(name)=self.selected.clone(){
                 ui.heading(&name);
+                if let Some(s)=&self.snapshot{
+                    ui.small(format!("Rapor dönemi: {} → {} · {}",s.range.0,s.range.1,MODES.get(s.settings.mode).unwrap_or(&"Tümü")));
+                    if !s.complete{ui.small("Rapor toplama devam ediyor veya kısmi sonuç gösteriliyor.");}
+                    for note in export::caveats(&s.settings){if (name.starts_with("SC ·")&&note==export::SC_NOTE)||(name.starts_with("AD+GA")&&note!=export::SC_NOTE){ui.small(note);}}
+                }
                 let mut clicked=None;
                 match self.tables.get(&name){
                     Some(Ok(t))=>{
@@ -196,5 +201,6 @@ impl eframe::App for Desk{
     }
 }
 fn main()->eframe::Result<()>{
+    if std::env::args_os().any(|a|a=="--self-test"){std::process::exit(if gmetrics_desk::smoke::run().is_ok(){0}else{1});}
     eframe::run_native("GMetrics Desk",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1180.,780.]).with_min_inner_size([760.,500.]),..Default::default()},Box::new(|cc|{cc.egui_ctx.set_visuals(egui::Visuals::light());Ok(Box::new(Desk::default()))}))
 }

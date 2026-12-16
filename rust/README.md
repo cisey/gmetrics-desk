@@ -39,3 +39,7 @@ Kaynaklar: https://developers.google.com/identity/protocols/oauth2/native-app ; 
 5. GA4 sınırlı sayfalama ve yinelenen satır tespiti; raporlar arasında iptal ve kısmi Markdown etiketi; Windows önizleme paketi (EXE, SHA256, Cargo.lock, kabul testi belgesi). CI lock dosyası üretip kilitli derler; depo lock dosyası henüz eklenmedi. Gerçek Google hesabı, Windows kimlik deposu ve güncel derleme doğrulanmadan bitmiş kabul edilmez.
 
 6. Çevrimdışı sahte taşıyıcıyla 33 raporun yürütülmesi, cache istek sayıları, kısmi hata ve iptal testleri; Python davranışlarıyla karşılaştırmalı tarih, sayı, tablo, ayar ve çıktı testleri. Bozuk/tekrarlı API yanıtları hata olarak gösterilir. Ayar yazımı benzersiz geçici dosya ile atomik değiştirmeye geçirildi. Bu testler gerçek Google sunucusunu veya OAuth hesabını kullanmaz.
+
+7. Resmi Google REST belgeleriyle Search Console uç noktası eşleştirildi. Search Console veri kapsamı ve AD+GA saat dilimi/tüm hesap uyarıları rapor ve Markdown'da gösterilir; ekranda alınmış raporun gerçek tarih aralığı görünür. Release EXE çevrimdışı --self-test ile CI'da çalıştırılır; Python temel test paketi ayrı CI işi olarak korunur. Bu denetimler canlı Google hesabını doğrulamaz.
+
+API kaynakları: https://developers.google.com/webmaster-tools/v1/searchanalytics/query ; https://developers.google.com/analytics/devguides/reporting/data/v1/rest/v1beta/properties/runReport ; https://developers.google.com/adsense/management/reference/rest/v2/accounts.reports/generate

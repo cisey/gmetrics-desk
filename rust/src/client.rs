@@ -7,7 +7,7 @@ use url::Url;
 
 const ADMIN:&str="https://analyticsadmin.googleapis.com/v1beta";
 const GA:&str="https://analyticsdata.googleapis.com/v1beta";
-const SC:&str="https://searchconsole.googleapis.com/webmasters/v3";
+const SC:&str="https://www.googleapis.com/webmasters/v3";
 const ADS:&str="https://adsense.googleapis.com/v2";
 #[derive(Default,Debug)]
 pub struct Resources{pub properties:BTreeMap<String,String>,pub sites:Vec<String>,pub accounts:BTreeMap<String,String>,pub ad_sites:BTreeMap<String,Vec<String>>,pub warnings:Vec<String>}
@@ -75,7 +75,8 @@ impl GoogleClient{
             let v=self.send(req)?;
             let parsed=google::parse_ga(&v,r.dims,prev.is_some())?;
             if parsed.0.values().chain(parsed.1.iter().flat_map(|p|p.values())).any(|v|v.len()!=r.metrics.len()){return Err("GA4 metrik sayısı uyuşmuyor".into());}
-            let count=array(&v,"rows").len();let total=v["rowCount"].as_u64().or_else(||v["rowCount"].as_str()?.parse().ok()).unwrap_or(count as u64);
+            let count=array(&v,"rows").len();let total=v["rowCount"].as_u64().or_else(||v["rowCount"].as_str()?.parse().ok()).unwrap_or((offset+count) as u64);
+            if total < (offset+count) as u64{return Err("GA4 satır sayısı değişti; raporu tekrar getirin".into());}
             if parsed.0.len()+parsed.1.as_ref().map_or(0,Rows::len)!=count{return Err("GA4 yanıtında yinelenen satırlar var".into());}
             for (k,values) in parsed.0{if current.insert(k,values).is_some(){return Err("GA4 sayfalama sırasında yinelenen satır".into());}}
             if let (Some(target),Some(page))=(previous.as_mut(),parsed.1){for (k,values) in page{if target.insert(k,values).is_some(){return Err("GA4 karşılaştırma sayfasında yinelenen satır".into());}}}

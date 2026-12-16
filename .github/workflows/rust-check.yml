@@ -22,6 +22,11 @@ jobs:
         run: cargo generate-lockfile
       - run: cargo test --locked --all-targets
       - run: cargo build --locked --release
+      - name: Smoke test release EXE without credentials
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath (Resolve-Path target/release/gmetrics-desk.exe) -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Release self-test failed: $($p.ExitCode)" }
       - name: Package preview (no credentials)
         shell: pwsh
         run: |
@@ -36,3 +41,11 @@ jobs:
           name: gmetrics-desk-rust-preview-windows
           path: rust/package/
           if-no-files-found: error
+  python-baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -v
