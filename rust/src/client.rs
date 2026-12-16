@@ -34,6 +34,7 @@ pub struct GoogleClient {
     metadata: BTreeMap<(String, String, Range, u8), crate::quality::Metadata>,
     control: Control,
     requests: usize,
+    sc_days: BTreeMap<(String, Range), Result<Rows, String>>,
 }
 fn meta_key(r: &Report, range: Range, mode: u8) -> (String, String, Range, u8) {
     (format!("{:?}", r.source), r.name.into(), range, mode)
@@ -81,12 +82,14 @@ impl GoogleClient {
                 metadata: BTreeMap::new(),
                 control,
                 requests: 0,
+                sc_days: BTreeMap::new(),
             },
             warnings,
         ))
     }
     pub fn clear_metadata(&mut self) {
         self.metadata.clear();
+        self.sc_days.clear();
         self.requests = 0;
     }
     pub fn report_metadata(
@@ -377,31 +380,44 @@ impl GoogleClient {
         }
         Err("GA4 raporu sayfalama sınırını aştı; daha kısa dönem seçin".into())
     }
-    pub fn sc(&mut self, site: &str, r: &Report, range: Range) -> Result<Rows, String> {
-        let mut body = google::sc_body(r.dims, range);
+    fn sc_rows(&mut self, site: &str, dims: &[&str], range: Range) -> Result<Rows, String> {
+        let mut body = google::sc_body(dims, range);
         let url = sc_url(site)?;
         let mut out = Rows::new();
         for page in 0..20 {
             body["startRow"] = serde_json::json!(page * 5000);
             let req = self.http.post(url.clone()).json(&body);
             let v = self.send(req)?;
-            for (k, values) in google::parse_sc(&v, r.dims)? {
+            for (k, values) in google::parse_sc(&v, dims)? {
                 if out.insert(k, values).is_some() {
                     return Err("Search Console sayfalama sırasında yinelenen satır".into());
                 }
             }
             if array(&v, "rows").len() < 5000 {
-                let mut m=crate::quality::Metadata{zone:Some("America/Los_Angeles".into()),notes:vec!["Search Console kesinleşmiş (final) veri; son günler henüz hazır olmayabilir, ayrıntı kapsamı garanti edilmez".into()],..Default::default()};
-                if out.is_empty() {
-                    m.partial = true;
-                    m.notes
-                        .push("Search Console ölçülmüş satır döndürmedi".into());
-                }
-                self.metadata.insert(meta_key(r, range, 0), m);
                 return Ok(out);
             }
         }
         Err("Search Console satır sınırı; daha kısa dönem seçin".into())
+    }
+    pub fn sc(&mut self, site: &str, r: &Report, range: Range) -> Result<Rows, String> {
+        let key = (site.to_owned(), range);
+        if !self.sc_days.contains_key(&key) {
+            let days = self.sc_rows(site, &["date"], range);
+            self.sc_days.insert(key.clone(), days);
+        }
+        let days = self.sc_days.get(&key).expect("cached date probe");
+        let mut meta = google::sc_coverage(days.as_ref().ok(), range);
+        let rows = if r.dims == ["date"] {
+            days.clone()?
+        } else {
+            self.sc_rows(site, r.dims, range)?
+        };
+        if rows.is_empty() {
+            meta.partial = true;
+            meta.notes.push("Search Console ölçülmüş satır döndürmedi".into());
+        }
+        self.metadata.insert(meta_key(r, range, 0), meta);
+        Ok(rows)
     }
     pub fn ads(
         &mut self,

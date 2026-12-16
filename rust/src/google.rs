@@ -510,3 +510,57 @@ mod metadata_tests {
         assert_ne!(a.actual, Some(range));
     }
 }
+
+pub fn sc_coverage(rows: Option<&Rows>, range: Range) -> crate::quality::Metadata {
+    let mut meta = crate::quality::Metadata {
+        zone: Some("America/Los_Angeles".into()),
+        notes: vec!["Search Console kesinleşmiş (final) veri; gözlenen günler tam veri kapsamını garanti etmez.".into()],
+        ..Default::default()
+    };
+    let Some(rows) = rows else {
+        meta.partial = true;
+        meta.notes.push("Kesinleşmiş gün kontrolü başarısız; veri kapsamı bilinmiyor.".into());
+        return meta;
+    };
+    let dates: Vec<_> = rows
+        .keys()
+        .filter_map(|key| chrono::NaiveDate::parse_from_str(key.first()?, "%Y-%m-%d").ok())
+        .collect();
+    let expected = (range.1 - range.0).num_days() + 1;
+    let observed = dates
+        .iter()
+        .filter(|d| **d >= range.0 && **d <= range.1)
+        .count();
+    if let (Some(first), Some(last)) = (dates.iter().min(), dates.iter().max()) {
+        meta.notes.push(format!("Gözlenen kesinleşmiş günler: {first} → {last}; {observed}/{expected} gün."));
+    } else {
+        meta.notes.push("Kesinleşmiş günlük satır gözlenmedi.".into());
+    }
+    if observed as i64 != expected || observed != dates.len() || dates.len() != rows.len() {
+        meta.partial = true;
+        meta.notes.push("Gün kapsamı belirsiz: trafik olmayan günler de satır döndürmeyebilir.".into());
+    }
+    meta
+}
+
+#[cfg(test)]
+mod sc_coverage_tests {
+    use super::*;
+    #[test]
+    fn coverage_distinguishes_absent_days_and_zero_rows() {
+        let day = |s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let range = (day("2026-12-01"), day("2026-12-03"));
+        let rows = Rows::from([
+            (vec!["2026-12-01".into()], vec![0., 0., 0., 0.]),
+            (vec!["2026-12-03".into()], vec![3., 30., 0.1, 2.]),
+        ]);
+        let partial = sc_coverage(Some(&rows), range);
+        assert!(partial.partial);
+        assert!(partial.notes.iter().any(|s| s.contains("2/3 gün")));
+        assert!(sc_coverage(None, range).partial);
+        assert!(!sc_coverage(Some(&rows), (range.0, range.0)).notes.is_empty());
+        let mut full = rows;
+        full.insert(vec!["2026-12-02".into()], vec![0., 0., 0., 0.]);
+        assert!(!sc_coverage(Some(&full), range).partial);
+    }
+}

@@ -191,3 +191,39 @@ fn exports_partial_and_no_overwrite() {
     assert!(!md.contains("/p-249/x"));
     assert!(md.contains("fixture error"));
 }
+
+#[test]
+fn sc_parser_to_table_to_exports_preserves_distinct_metrics() {
+    let response = json!({"rows":[
+        {"keys":["/alpha"],"clicks":12,"impressions":345,"ctr":0.0348,"position":6.75}
+    ]});
+    let rows = google::parse_sc(&response, &["page"]).unwrap();
+    let table = core::compose(
+        &["Sayfa"],
+        &[
+            ("Tıklama", Kind::Int),
+            ("Gösterim", Kind::Int),
+            ("TO", Kind::Percent),
+            ("Ort. sıra", Kind::Position),
+        ],
+        &rows,
+        None,
+        false,
+    );
+    assert_eq!(
+        table.rows[0],
+        vec![
+            Cell::Text("/alpha".into()),
+            Cell::Number(12.),
+            Cell::Number(345.),
+            Cell::Number(0.0348),
+            Cell::Number(6.75),
+        ]
+    );
+    let mut bytes = Vec::new();
+    core::write_csv(&mut bytes, &table).unwrap();
+    let csv = String::from_utf8(bytes).unwrap();
+    assert!(csv.contains("/alpha;12;345;0,0348;6,7500"));
+    let md = core::markdown_table(&table, 200);
+    assert!(md.contains("| /alpha | 12 | 345 | %3,5 |"));
+}
