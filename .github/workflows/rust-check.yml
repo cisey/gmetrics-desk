@@ -33,6 +33,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-rust-
       - run: cargo test --locked --all-targets
+      - name: Independent known-regression mutation check
+        run: python tests/mutation_check.py
       - run: cargo build --locked --release
       - name: Smoke test release EXE without credentials
         shell: pwsh

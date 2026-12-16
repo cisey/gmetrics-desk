@@ -1,5 +1,5 @@
 //! Google read-only REST client. No token or response body is logged.
-use crate::{auth::{self,Session},core::{Range,Rows},google,reports::Report};
+use crate::{auth::{self,Session},core::{Range,Rows},google,reports::Report,request_control::{self,Control}};
 use reqwest::blocking::{Client,RequestBuilder};
 use serde_json::Value;
 use std::{collections::{BTreeMap,BTreeSet},path::Path};
@@ -11,7 +11,7 @@ const SC:&str="https://www.googleapis.com/webmasters/v3";
 const ADS:&str="https://adsense.googleapis.com/v2";
 #[derive(Default,Debug)]
 pub struct Resources{pub properties:BTreeMap<String,String>,pub sites:Vec<String>,pub accounts:BTreeMap<String,String>,pub ad_sites:BTreeMap<String,Vec<String>>,pub warnings:Vec<String>}
-pub struct GoogleClient{http:Client,session:Session,ad_zones:BTreeMap<String,String>,metadata:BTreeMap<(String,String,Range,u8),crate::quality::Metadata>}
+pub struct GoogleClient{http:Client,session:Session,ad_zones:BTreeMap<String,String>,metadata:BTreeMap<(String,String,Range,u8),crate::quality::Metadata>,control:Control,requests:usize}
 fn meta_key(r:&Report,range:Range,mode:u8)->(String,String,Range,u8){(format!("{:?}",r.source),r.name.into(),range,mode)}
 fn array<'a>(v:&'a Value,k:&str)->&'a [Value]{v[k].as_array().map(Vec::as_slice).unwrap_or(&[])}
 fn resource(value:&str,prefix:&str)->Result<(),String>{
@@ -22,15 +22,42 @@ fn sc_url(site:&str)->Result<Url,String>{
     url.path_segments_mut().map_err(|_|"Search Console URL hatası")?.pop_if_empty().push(site).push("searchAnalytics").push("query");Ok(url)
 }
 impl GoogleClient{
-    pub fn connect(secret:&Path,old_token:Option<&Path>,remember:bool)->Result<(Self,Vec<String>),String>{let http=auth::http_client()?;let (session,warnings)=auth::connect(&http,secret,old_token,remember)?;Ok((Self{http,session,ad_zones:BTreeMap::new(),metadata:BTreeMap::new()},warnings))}
-    pub fn clear_metadata(&mut self){self.metadata.clear();}
+    pub fn connect(secret:&Path,old_token:Option<&Path>,remember:bool,control:Control)->Result<(Self,Vec<String>),String>{let http=auth::http_client()?;let (session,warnings)=auth::connect(&http,secret,old_token,remember,&control)?;Ok((Self{http,session,ad_zones:BTreeMap::new(),metadata:BTreeMap::new(),control,requests:0},warnings))}
+    pub fn clear_metadata(&mut self){self.metadata.clear();self.requests=0;}
     pub fn report_metadata(&self,r:&Report,range:Range,mode:u8)->Option<crate::quality::Metadata>{self.metadata.get(&meta_key(r,range,mode)).cloned()}
     fn send(&mut self,request:RequestBuilder)->Result<Value,String>{
-        let token=self.session.token(&self.http)?;
-        let response=request.bearer_auth(token).send().map_err(|_|"Google API ağ isteği başarısız".to_owned())?;
-        let status=response.status();
-        if !status.is_success(){return Err(format!("Google API HTTP {}{}",status.as_u16(),match status.as_u16(){401=>" — yeniden bağlanın",403=>" — API erişimi veya izinleri kontrol edin",429=>" — kota sınırı",_=>""}));}
-        response.json().map_err(|_|"Google API JSON yanıtı okunamadı".into())
+        let mut retries=0;let mut refreshed=false;
+        loop{
+            self.control.check()?;
+            if self.requests>=250{return Err("Bu işlem için 250 API istek güvenlik sınırı aşıldı".into());}
+            let token=self.session.token(&self.http)?;
+            self.control.check()?;
+            self.requests+=1;
+            let req=request.try_clone().ok_or("Google isteği yeniden oluşturulamadı")?;
+            let result=req.bearer_auth(token).send();
+            self.control.check()?;
+            let response=match result{
+                Ok(r)=>r,
+                Err(e) if (e.is_timeout()||e.is_connect())&&retries<request_control::MAX_RETRIES=>{
+                    let delay=std::time::Duration::from_secs(1<<retries);retries+=1;self.control.wait(delay)?;continue;
+                }
+                Err(_)=>return Err("Google API ağ isteği başarısız".into()),
+            };
+            let status=response.status();
+            if status.as_u16()==401&&!refreshed{refreshed=true;self.session.invalidate();continue;}
+            if !status.is_success(){
+                let header=response.headers().get(reqwest::header::RETRY_AFTER);
+                let retry_after=header.and_then(|h|h.to_str().ok());
+                if header.is_none()||retry_after.is_some(){
+                    if let Some(delay)=request_control::retry_delay(status.as_u16(),retries,retry_after,chrono::Utc::now()){
+                        drop(response);retries+=1;self.control.wait(delay)?;continue;
+                    }
+                }
+                return Err(format!("Google API HTTP {}{}",status.as_u16(),match status.as_u16(){401=>" — yeniden bağlanın",403=>" — API erişimi veya izinleri kontrol edin",429=>" — kota sınırı; daha sonra yeniden deneyin",_=>""}));
+            }
+            let parsed=response.json().map_err(|_|"Google API JSON yanıtı okunamadı".to_owned());
+            self.control.check()?;return parsed;
+        }
     }
     fn get(&mut self,url:&str,q:&[(String,String)])->Result<Value,String>{let req=self.http.get(url).query(q);self.send(req)}
     fn pages(&mut self,url:&str,key:&str,size:u32)->Result<Vec<Value>,String>{
@@ -38,7 +65,9 @@ impl GoogleClient{
         for _ in 0..1000{
             let mut q=vec![("pageSize".into(),size.to_string())];
             if !next.is_empty(){q.push(("pageToken".into(),next.clone()));}
-            let v=self.get(url,&q)?;out.extend(array(&v,key).iter().cloned());
+            let v=self.get(url,&q)?;
+            if !v.is_object()||v.get("error").is_some()||v.get(key).is_some_and(|x|!x.is_array())||v.get("nextPageToken").is_some_and(|x|!x.is_string()){return Err("Google kaynak listesi şeması geçersiz".into());}
+            out.extend(array(&v,key).iter().cloned());
             next=v["nextPageToken"].as_str().unwrap_or("").into();
             if next.is_empty(){return Ok(out);}
             if !seen.insert(next.clone()){return Err("Google sayfalama döngüsü".into());}
@@ -65,6 +94,7 @@ impl GoogleClient{
             }},
             Err(e)=>{failed+=1;out.warnings.push(format!("AdSense: {e}"));}
         }
+        self.control.check()?;
         if failed==3{return Err(out.warnings.join(" · "));}
         Ok(out)
     }
@@ -85,7 +115,11 @@ impl GoogleClient{
             }else{report_meta=Some(page_meta);}
             let parsed=google::parse_ga(&v,r.dims,prev.is_some())?;
             if parsed.0.values().chain(parsed.1.iter().flat_map(|p|p.values())).any(|v|v.len()!=r.metrics.len()){return Err("GA4 metrik sayısı uyuşmuyor".into());}
-            let count=array(&v,"rows").len();let total=v["rowCount"].as_u64().or_else(||v["rowCount"].as_str()?.parse().ok()).unwrap_or((offset+count) as u64);
+            let count=array(&v,"rows").len();let total=match v.get("rowCount"){
+                Some(n)=>n.as_u64().or_else(||n.as_str()?.parse().ok()).ok_or("GA4 rowCount geçersiz")?,
+                None if offset==0&&count==0=>0,
+                None=>return Err("GA4 rowCount eksik; sayfalama bütünlüğü doğrulanamadı".into()),
+            };
             if expected_total.is_some_and(|old|old!=total){return Err("GA4 sayfalama toplamı değişti".into());}
             expected_total=Some(total);
             if total < (offset+count) as u64{return Err("GA4 satır sayısı değişti; raporu tekrar getirin".into());}

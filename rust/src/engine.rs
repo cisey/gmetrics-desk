@@ -32,7 +32,7 @@ impl Selection{
 }
 pub struct ReportResult{pub report:Report,pub result:Result<Table,String>}
 #[derive(Default)]
-struct Cache{split:Option<(Rows,Rows)>,ad_daily:Option<Rows>}
+struct Cache{split_clean:Option<Result<Rows,String>>,split_bot:Option<Result<Rows,String>>,ad_daily:Option<Result<Rows,String>>}
 fn metric(name:&str)->(&str,Kind){
     use Kind::*;
     match name{
@@ -58,17 +58,20 @@ fn split_summary_table(r:&Report,all:&Rows,clean:&Rows,bot:&Rows,prev:Option<&Ro
     t
 }
 fn get_split(client:&mut impl ReportApi,s:&Selection,cache:&mut Cache)->Result<(),String>{
-    if cache.split.is_none(){let prop=s.property.as_deref().ok_or("GA4 mülkü seçilmedi")?;
-        let r=REPORTS.iter().find(|r|r.special==Some("split_daily")).ok_or("Günlük rapor tanımı yok")?;
-        let (c,_)=client.ga(prop,r,s.range,None,1,&s.channels)?;
-        let (b,_)=client.ga(prop,r,s.range,None,2,&s.channels)?;cache.split=Some((c,b));}
-    Ok(())
+    let prop=s.property.as_deref().ok_or("GA4 mülkü seçilmedi")?;
+    let r=REPORTS.iter().find(|r|r.special==Some("split_daily")).ok_or("Günlük rapor tanımı yok")?;
+    if cache.split_clean.is_none(){cache.split_clean=Some(client.ga(prop,r,s.range,None,1,&s.channels).map(|(rows,_)|rows));}
+    if cache.split_bot.is_none(){cache.split_bot=Some(client.ga(prop,r,s.range,None,2,&s.channels).map(|(rows,_)|rows));}
+    cached(&cache.split_clean)?;cached(&cache.split_bot)?;Ok(())
+}
+fn cached<T>(value:&Option<Result<T,String>>)->Result<&T,String>{
+    value.as_ref().ok_or_else(||"Önbellek verisi yok".to_owned())?.as_ref().map_err(Clone::clone)
 }
 fn get_ad_daily(client:&mut impl ReportApi,s:&Selection,cache:&mut Cache)->Result<(),String>{
     if cache.ad_daily.is_none(){let account=s.account.as_deref().ok_or("AdSense hesabı seçilmedi")?;
         let r=REPORTS.iter().find(|r|r.source==Source::Ads&&r.dims==["DATE"]).ok_or("AdSense günlük rapor tanımı yok")?;
-        cache.ad_daily=Some(client.ads(account,s.ad_site.as_deref(),r,s.range)?);}
-    Ok(())
+        cache.ad_daily=Some(client.ads(account,s.ad_site.as_deref(),r,s.range));}
+    cached(&cache.ad_daily)?;Ok(())
 }
 fn execute(client:&mut impl ReportApi,r:&Report,s:&Selection,cache:&mut Cache)->Result<Table,String>{
     let prev=if r.compare{s.previous}else{None};
@@ -78,19 +81,19 @@ fn execute(client:&mut impl ReportApi,r:&Report,s:&Selection,cache:&mut Cache)->
         Source::Ga=>{
             let prop=s.property.as_deref().ok_or("GA4 mülkü seçilmedi")?;
             match r.special{
-                Some("split_daily")=>{get_split(client,s,cache)?;let (c,b)=cache.split.as_ref().ok_or("Günlük veri yok")?;let mut t=split_daily_table(c,b);add_metadata(&mut t,"GA temiz",client.metadata(r,s.range,1).as_ref());add_metadata(&mut t,"GA dışlanan",client.metadata(r,s.range,2).as_ref());return Ok(t);}
+                Some("split_daily")=>{get_split(client,s,cache)?;let(c,b)=(cached(&cache.split_clean)?,cached(&cache.split_bot)?);let mut t=split_daily_table(c,b);add_metadata(&mut t,"GA temiz",client.metadata(r,s.range,1).as_ref());add_metadata(&mut t,"GA dışlanan",client.metadata(r,s.range,2).as_ref());return Ok(t);}
                 Some("split_summary")=>{let (all,_)=client.ga(prop,r,s.range,None,0,&s.channels)?;let (c,p)=client.ga(prop,r,s.range,prev,1,&s.channels)?;let (b,_)=client.ga(prop,r,s.range,None,2,&s.channels)?;let mut t=split_summary_table(r,&all,&c,&b,p.as_ref());for(mode,label)in [(0,"GA toplam"),(1,"GA temiz"),(2,"GA dışlanan")]{add_metadata(&mut t,label,client.metadata(r,s.range,mode).as_ref());}if let Some(d)=prev{add_metadata(&mut t,"GA önceki temiz",client.metadata(r,d,1).as_ref());}return Ok(t);}
                 _=>client.ga(prop,r,s.range,prev,s.mode,&s.channels)?
             }
         }
         Source::Search=>{let site=s.site.as_deref().ok_or("Search Console sitesi seçilmedi")?;let c=client.sc(site,r,s.range)?;let p=prev.map(|p|client.sc(site,r,p)).transpose()?;(c,p)}
         Source::Ads=>{let acct=s.account.as_deref().ok_or("AdSense hesabı seçilmedi")?;
-            let c=if r.dims==["DATE"]{get_ad_daily(client,s,cache)?;cache.ad_daily.clone().ok_or("Günlük AdSense verisi yok")?}else{client.ads(acct,s.ad_site.as_deref(),r,s.range)?};
+            let c=if r.dims==["DATE"]{get_ad_daily(client,s,cache)?;cached(&cache.ad_daily)?.clone()}else{client.ads(acct,s.ad_site.as_deref(),r,s.range)?};
             let p=prev.map(|p|client.ads(acct,s.ad_site.as_deref(),r,p)).transpose()?;(c,p)}
         Source::Combined=>{
             get_split(client,s,cache)?;get_ad_daily(client,s,cache)?;
-            let (c,b)=cache.split.as_ref().ok_or("GA4 günlük veri yok")?;
-            let mut table=core::combined(c,b,cache.ad_daily.as_ref().ok_or("AdSense günlük veri yok")?);
+            let(c,b)=(cached(&cache.split_clean)?,cached(&cache.split_bot)?);
+            let mut table=core::combined(c,b,cached(&cache.ad_daily)?);
             let daily=REPORTS.iter().find(|r|r.special==Some("split_daily")).ok_or("GA günlük tanımı")?;
             let ad=REPORTS.iter().find(|r|r.source==Source::Ads&&r.dims==["DATE"]).ok_or("AdSense günlük tanımı")?;
             let cm=client.metadata(daily,s.range,1);let bm=client.metadata(daily,s.range,2);let am=client.metadata(ad,s.range,0);
@@ -147,7 +150,9 @@ pub fn fetch(client:&mut impl ReportApi,s:&Selection,mut should_cancel:impl FnMu
     client.begin_fetch();let mut cache=Cache::default();
     for r in REPORTS.iter().filter(|r|match r.source{Source::Ga=>s.property.is_some(),Source::Search=>s.site.is_some(),Source::Ads=>s.account.is_some(),Source::Combined=>s.property.is_some()&&s.account.is_some()}){
         if should_cancel(){return false;}
-        on_result(ReportResult{report:*r,result:execute(client,r,s,&mut cache)});
+        let result=execute(client,r,s,&mut cache);
+        if should_cancel(){return false;}
+        on_result(ReportResult{report:*r,result});
     }
     !should_cancel()
 }
@@ -158,7 +163,7 @@ mod tests{use super::*;#[test]fn labels_complete(){for r in REPORTS{for d in r.d
 mod integration{
     use super::*;
     use chrono::NaiveDate;
-    #[derive(Default)]struct Fake{calls:Vec<(Source,String,u8,bool)>,fail_ga:bool}
+    #[derive(Default)]struct Fake{calls:Vec<(Source,String,u8,bool)>,fail_ga:bool,fail_split_bot:bool,fail_ad_daily:bool}
     fn d(s:&str)->NaiveDate{NaiveDate::parse_from_str(s,"%Y-%m-%d").unwrap()}
     fn selection()->Selection{Selection{property:Some("properties/1".into()),site:Some("sc-domain:example.com".into()),account:Some("accounts/pub-1".into()),ad_site:Some("example.com".into()),range:(d("2026-12-01"),d("2026-12-07")),previous:Some((d("2026-11-24"),d("2026-11-30"))),mode:1,channels:vec!["Direct".into()],confirmed_mapping:Some(crate::quality::ScopeMapping{property:"properties/1".into(),site:"sc-domain:example.com".into(),account:"accounts/pub-1".into(),ad_site:"example.com".into()})}}
     fn rows(r:&Report,range:Range,v:f64)->Rows{
@@ -170,12 +175,12 @@ mod integration{
         fn verify_hosts(&mut self,_:&crate::quality::ScopeMapping,_:Range)->bool{true}
         fn ga(&mut self,_:&str,r:&Report,d:Range,p:Option<Range>,mode:u8,_:&[String])->Result<(Rows,Option<Rows>),String>{
             self.calls.push((Source::Ga,r.name.into(),mode,p.is_some()));
-            if self.fail_ga{return Err("GA fixture failure".into());}
+            if self.fail_ga||(self.fail_split_bot&&r.special==Some("split_daily")&&mode==2){return Err("GA fixture failure".into());}
             let v=match mode{1=>200.,2=>50.,_=>250.};
             Ok((rows(r,d,v),p.map(|p|rows(r,p,100.))))
         }
         fn sc(&mut self,_:&str,r:&Report,d:Range)->Result<Rows,String>{self.calls.push((Source::Search,r.name.into(),0,false));Ok(rows(r,d,8.))}
-        fn ads(&mut self,_:&str,site:Option<&str>,r:&Report,d:Range)->Result<Rows,String>{assert_eq!(site,Some("example.com"));self.calls.push((Source::Ads,r.name.into(),0,false));let mut out=rows(r,d,4.);for v in out.values_mut(){if v.len()>1{v[1]=300.;}}Ok(out)}
+        fn ads(&mut self,_:&str,site:Option<&str>,r:&Report,d:Range)->Result<Rows,String>{assert_eq!(site,Some("example.com"));self.calls.push((Source::Ads,r.name.into(),0,false));if self.fail_ad_daily&&r.dims==["DATE"]{return Err("AD fixture failure".into());}let mut out=rows(r,d,4.);for v in out.values_mut(){if v.len()>1{v[1]=300.;}}Ok(out)}
     }
     #[test]fn all_reports_and_cache(){
         let mut api=Fake::default();let mut results=vec![];
@@ -205,6 +210,14 @@ mod integration{
         let mut api=Fake::default();let mut results=vec![];
         assert!(fetch(&mut api,&s,||false,|r|results.push(r)));
         assert_eq!(results.len(),7);assert!(api.calls.iter().all(|c|c.0==Source::Search));
+    }
+    #[test]fn failed_daily_dependency_not_retried_by_combined(){
+        let mut api=Fake{fail_split_bot:true,fail_ad_daily:true,..Default::default()};let mut results=vec![];
+        assert!(fetch(&mut api,&selection(),||false,|r|results.push(r)));
+        assert_eq!(api.calls.iter().filter(|(s,n,_,_)|*s==Source::Ga&&n=="Temiz / şüpheli günlük").count(),2);
+        assert_eq!(api.calls.iter().filter(|(s,n,_,_)|*s==Source::Ads&&n=="Günlük").count(),1);
+        assert!(results.iter().find(|r|r.report.source==Source::Combined).unwrap().result.is_err());
+        assert!(results.iter().find(|r|r.report.source==Source::Search).unwrap().result.is_ok());
     }
     #[test]fn cancellation_on_last_report(){
         let mut api=Fake::default();let n=std::cell::Cell::new(0);

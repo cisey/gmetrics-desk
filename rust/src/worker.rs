@@ -14,7 +14,8 @@ impl Worker{
                     Command::Connect{dir,remember,reuse_python}=>{
                         client=None;
                         let old=dir.join("token.json");
-                        let result=GoogleClient::connect(&dir.join("client_secret.json"),reuse_python.then_some(old.as_path()),remember).and_then(|(mut c,warnings)|{let mut resources=c.resources()?;resources.warnings.extend(warnings);client=Some(c);Ok(resources)});
+                        let control=crate::request_control::Control::new(cancelled.clone());
+                        let result=GoogleClient::connect(&dir.join("client_secret.json"),reuse_python.then_some(old.as_path()),remember,control).and_then(|(mut c,warnings)|{let mut resources=c.resources()?;resources.warnings.extend(warnings);client=Some(c);Ok(resources)});
                         if tx.send(match result{Ok(r)=>Event::Connected(r),Err(e)=>Event::Failed(e)}).is_err(){break;}
                     }
                     Command::Fetch(selection)=>{

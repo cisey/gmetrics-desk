@@ -47,7 +47,7 @@ impl Desk{
             Ok(Event::Connected(r))=>{self.resources=r;self.connected=true;self.validate_choices();self.busy=Busy::Idle;self.status=if self.resources.warnings.is_empty(){"Google bağlantısı hazır.".into()}else{self.resources.warnings.join(" · ")};if let Err(e)=self.cfg.save(&PathBuf::from(&self.dir)){self.status.push_str(&format!(" · {e}"));}}
             Ok(Event::Report(r))=>{let key=export::title(&r.report);let first=self.selected.is_none()&&r.result.is_ok();let refresh=self.selected.as_ref()==Some(&key);self.tables.insert(key.clone(),r.result);self.done+=1;if first{self.selected=Some(key);self.source=match r.report.source{Source::Ga=>0,Source::Search=>1,Source::Ads=>2,Source::Combined=>3};self.sort=None;self.reorder();}else if refresh{self.reorder();}}
             Ok(Event::Finished{complete})=>{self.busy=Busy::Idle;self.cancel_requested=false;if let Some(s)=self.snapshot.as_mut(){s.complete=complete;}let failures=self.tables.values().filter(|t|t.is_err()).count();self.status=format!("{}{} rapor hazır · {} hata",if complete{""}else{"Durduruldu · "},self.tables.len()-failures,failures);}
-            Ok(Event::Failed(e))=>{if self.busy==Busy::Connect{self.connected=false;}self.busy=Busy::Idle;self.status=e;}
+            Ok(Event::Failed(e))=>{if self.busy==Busy::Connect{self.connected=false;}self.busy=Busy::Idle;self.cancel_requested=false;self.status=e;}
             Ok(Event::Disconnected)=>{self.connected=false;self.resources=Resources::default();self.tables.clear();self.snapshot=None;self.selected=None;self.order.clear();self.sort=None;self.busy=Busy::Idle;self.status="Google bağlantısı kapatıldı. Ekrandaki raporlar temizlendi; kaydedilmiş dosyalar korunuyor.".into();}
             Err(TryRecvError::Empty)=>break,
             Err(TryRecvError::Disconnected)=>{self.worker_alive=false;self.connected=false;self.busy=Busy::Idle;self.status="Arka plan işçisi kapandı; uygulamayı yeniden açın.".into();break;}
@@ -103,7 +103,7 @@ impl eframe::App for Desk{
                             let (cfg,warning)=Settings::load(&dir);if cfg.prop!=NONE||dir.join("ayarlar-rust.json").exists()||dir.join("ayarlar.json").exists(){self.cfg=cfg;}
                             self.cfg.remember=remember;self.cfg.reuse_python=reuse_python;
                             self.status=warning.unwrap_or_else(||"Google bağlantısı açılıyor…".into());
-                            self.send(Command::Connect{dir,remember,reuse_python},Busy::Connect);}
+                            self.worker.reset_cancel();self.cancel_requested=false;self.send(Command::Connect{dir,remember,reuse_python},Busy::Connect);}
                         else{self.status="Seçilen klasörde client_secret.json bulunamadı.".into();}
                     }
                 }
@@ -160,10 +160,12 @@ impl eframe::App for Desk{
             if self.busy==Busy::Fetch{
                 ui.horizontal(|ui|{
                     ui.add(egui::ProgressBar::new(self.done as f32/self.total.max(1) as f32).desired_width(260.).text(format!("{} / {}",self.done,self.total)));
-                    if ui.add_enabled(!self.cancel_requested,egui::Button::new("Durdur")).clicked(){self.worker.cancel();self.cancel_requested=true;self.status="Durdurma istendi; mevcut rapor bitince duracak.".into();}
+                    if ui.add_enabled(!self.cancel_requested,egui::Button::new("Durdur")).clicked(){self.worker.cancel();self.cancel_requested=true;self.status="Durdurma istendi; en geç mevcut ağ bekleyişi tamamlanınca.".into();}
                 });
             }
-            else if self.busy!=Busy::Idle{ui.spinner();}
+            else if self.busy==Busy::Connect{
+                ui.horizontal(|ui|{ui.spinner();if ui.add_enabled(!self.cancel_requested,egui::Button::new("Girişi durdur")).clicked(){self.worker.cancel();self.cancel_requested=true;self.status="Giriş durduruluyor…".into();}});
+            }else if self.busy!=Busy::Idle{ui.spinner();}
         });
         egui::TopBottomPanel::bottom("status").show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{
