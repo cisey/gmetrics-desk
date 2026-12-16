@@ -1,0 +1,124 @@
+//! Installed-app OAuth. Tokens remain in memory; existing Python token may be read but never written.
+use crate::google::SCOPES;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use rand::{rngs::OsRng,RngCore};
+use reqwest::blocking::Client;
+use serde::Deserialize;
+use sha2::{Digest,Sha256};
+use std::{fs,io::{Read,Write},net::{TcpListener,TcpStream},path::Path,time::{Duration,Instant}};
+use url::Url;
+
+const AUTH:&str="https://accounts.google.com/o/oauth2/v2/auth";
+const TOKEN:&str="https://oauth2.googleapis.com/token";
+#[derive(Deserialize)]
+struct Installed {client_id:String,client_secret:String}
+#[derive(Deserialize)]
+struct SecretFile {installed:Installed}
+#[derive(Deserialize)]
+struct OldToken {client_id:String,refresh_token:String,#[serde(default)] scopes:Vec<String>}
+#[derive(Deserialize)]
+struct TokenResponse {access_token:String,refresh_token:Option<String>,expires_in:Option<u64>,scope:Option<String>}
+pub struct Session {config:Installed,access:String,refresh:Option<String>,expires:Instant}
+fn random()->String{let mut bytes=[0u8;32];OsRng.fill_bytes(&mut bytes);URL_SAFE_NO_PAD.encode(bytes)}
+fn sufficient<'a>(scopes:impl Iterator<Item=&'a str>)->bool{
+    let scopes:Vec<_>=scopes.collect();SCOPES.iter().all(|s|scopes.contains(s))
+}
+fn exchange(http:&Client,form:&[(&str,&str)])->Result<TokenResponse,String>{
+    let resp=http.post(TOKEN).form(form).send().map_err(|_|"Google OAuth bağlantısı başarısız".to_owned())?;
+    if !resp.status().is_success(){return Err(format!("Google OAuth isteği reddedildi (HTTP {})",resp.status().as_u16()));}
+    let t:TokenResponse=resp.json().map_err(|_|"Google OAuth yanıtı geçersiz".to_owned())?;
+    if t.access_token.is_empty(){return Err("Google erişim anahtarı boş".into());}
+    if let Some(s)=&t.scope{if !sufficient(s.split_whitespace()){return Err("Üç salt okunur Google izninin tamamı gerekli".into());}}
+    Ok(t)
+}
+fn refresh(http:&Client,c:&Installed,r:&str)->Result<TokenResponse,String>{
+    exchange(http,&[("grant_type","refresh_token"),("client_id",&c.client_id),("client_secret",&c.client_secret),("refresh_token",r)])
+}
+impl Session{
+    fn new(config:Installed,t:TokenResponse,old:Option<String>)->Self{
+        Self{config,access:t.access_token,refresh:t.refresh_token.or(old),expires:Instant::now()+Duration::from_secs(t.expires_in.unwrap_or(3600).min(86400).saturating_sub(60))}
+    }
+    pub fn token(&mut self,http:&Client)->Result<&str,String>{
+        if Instant::now()>=self.expires{
+            let r=self.refresh.as_deref().ok_or("Oturum süresi doldu. Yeniden bağlanın.")?;
+            let t=refresh(http,&self.config,r)?;
+            self.access=t.access_token;
+            if t.refresh_token.is_some(){self.refresh=t.refresh_token;}
+            self.expires=Instant::now()+Duration::from_secs(t.expires_in.unwrap_or(3600).min(86400).saturating_sub(60));
+        }
+        Ok(&self.access)
+    }
+}
+pub fn http_client()->Result<Client,String>{
+    Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(45)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"HTTP istemcisi başlatılamadı".into())
+}
+pub fn connect(http:&Client,secret:&Path,old_token:Option<&Path>)->Result<Session,String>{
+    let data=fs::read(secret).map_err(|_|"client_secret.json bulunamadı veya okunamadı".to_owned())?;
+    let config=serde_json::from_slice::<SecretFile>(&data).map_err(|_|"Masaüstü OAuth istemci JSON dosyası gerekli".to_owned())?.installed;
+    if config.client_id.is_empty()||config.client_secret.is_empty(){return Err("OAuth istemci bilgisi eksik".into());}
+    if let Some(old)=old_token.and_then(|p|fs::read(p).ok()).and_then(|b|serde_json::from_slice::<OldToken>(&b).ok()){
+        if old.client_id==config.client_id && !old.refresh_token.is_empty() && sufficient(old.scopes.iter().map(String::as_str)){
+            if let Ok(t)=refresh(http,&config,&old.refresh_token){return Ok(Session::new(config,t,Some(old.refresh_token)));}
+        }
+    }
+    let listener=TcpListener::bind(("127.0.0.1",0)).map_err(|_|"Yerel OAuth bağlantı noktası açılamadı")?;
+    listener.set_nonblocking(true).map_err(|_|"Yerel OAuth dinleyicisi başlatılamadı")?;
+    let port=listener.local_addr().map_err(|_|"OAuth adresi alınamadı")?.port();
+    let redirect=format!("http://127.0.0.1:{port}/");
+    let state=random();let verifier=random();
+    let challenge=URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let mut auth=Url::parse(AUTH).map_err(|_|"OAuth adresi geçersiz")?;
+    auth.query_pairs_mut().append_pair("client_id",&config.client_id).append_pair("redirect_uri",&redirect)
+        .append_pair("response_type","code").append_pair("scope",&SCOPES.join(" "))
+        .append_pair("state",&state).append_pair("code_challenge",&challenge).append_pair("code_challenge_method","S256")
+        .append_pair("access_type","offline").append_pair("prompt","consent");
+    open::that(auth.as_str()).map_err(|_|"Varsayılan tarayıcı açılamadı")?;
+    let deadline=Instant::now()+Duration::from_secs(180);
+    let code=loop{
+        if Instant::now()>=deadline{return Err("Google girişi zaman aşımına uğradı".into());}
+        match listener.accept(){
+            Ok((mut stream,_))=>match callback(&mut stream,&redirect,&state){
+                Ok(Some(code))=>break code,
+                Ok(None)=>continue,
+                Err(e)=>return Err(e),
+            },
+            Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>std::thread::sleep(Duration::from_millis(50)),
+            Err(_)=>return Err("OAuth geri dönüş bağlantısı başarısız".into()),
+        }
+    };
+    let t=exchange(http,&[("grant_type","authorization_code"),("client_id",&config.client_id),("client_secret",&config.client_secret),("code",&code),("redirect_uri",&redirect),("code_verifier",&verifier)])?;
+    Ok(Session::new(config,t,None))
+}
+fn reply(s:&mut TcpStream,ok:bool){
+    let body=if ok{"GMetrics Desk: Browser response received. Return to the app."}else{"GMetrics Desk: Invalid or denied response."};
+    let status=if ok{"200 OK"}else{"400 Bad Request"};
+    let _=write!(s,"HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len());
+}
+fn parse_callback(target:&str,redirect:&str,state:&str)->Result<Option<String>,String>{
+    if !target.starts_with("/?"){return Ok(None);}
+    let url=Url::parse(&format!("{redirect}{}",target.trim_start_matches('/'))).map_err(|_|"OAuth geri dönüşü geçersiz")?;
+    let pairs:Vec<_>=url.query_pairs().collect();
+    let get=|name:&str|{let values:Vec<_>=pairs.iter().filter(|(k,_)|k==name).map(|(_,v)|v.as_ref()).collect();if values.len()==1{Some(values[0])}else{None}};
+    if get("state")!=Some(state){return Ok(None);}
+    if get("error").is_some(){return Err("Google giriş izni verilmedi".into());}
+    get("code").filter(|c|!c.is_empty()).map(|c|Some(c.to_owned())).ok_or_else(||"Google yetkilendirme kodu eksik".into())
+}
+fn callback(s:&mut TcpStream,redirect:&str,state:&str)->Result<Option<String>,String>{
+    let _=s.set_read_timeout(Some(Duration::from_secs(2)));let _=s.set_write_timeout(Some(Duration::from_secs(2)));
+    let mut request=Vec::new();let mut buf=[0u8;1024];let deadline=Instant::now()+Duration::from_secs(3);
+    while request.len()<8192 && Instant::now()<deadline{
+        match s.read(&mut buf){Ok(0)|Err(_)=>break,Ok(n)=>{request.extend_from_slice(&buf[..n]);if request.windows(2).any(|w|w==b"\r\n"){break;}}}
+    }
+    let line=std::str::from_utf8(&request).ok().and_then(|s|s.lines().next()).unwrap_or("");
+    let mut parts=line.split_whitespace();
+    if parts.next()!=Some("GET"){reply(s,false);return Ok(None);}
+    let result=parse_callback(parts.next().unwrap_or(""),redirect,state);
+    reply(s,matches!(&result,Ok(Some(_))));
+    result
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn callback_state(){let r="http://127.0.0.1:4321/";assert_eq!(parse_callback("/?code=abc&state=x",r,"x").unwrap(),Some("abc".into()));assert_eq!(parse_callback("/?code=abc&state=y",r,"x").unwrap(),None);assert_eq!(parse_callback("/?code=abc&state=x&state=x",r,"x").unwrap(),None);assert!(parse_callback("/?error=access_denied&state=x",r,"x").is_err());}
+    #[test]fn scopes(){assert!(sufficient(SCOPES.iter().copied()));assert!(!sufficient(SCOPES[..2].iter().copied()));}
+}

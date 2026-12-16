@@ -1,10 +1,10 @@
 # GMetrics Desk — Rust geçişi
 
-Bu dal Python uygulamasını koruyarak Rust sürümünü ayrı bir klasörde geliştirir. Main dalına birleştirme yalnızca kullanıcı Windows'ta denedikten ve açıkça onayladıktan sonra yapılacaktır.
+Python uygulaması korunur. Main dalına birleştirme yalnızca kullanıcı Windows'ta denedikten ve açıkça onayladıktan sonra yapılır.
 
-## Derleme (Windows)
+## Windows geliştirme
 
-Rust stable ve Visual Studio C++ Build Tools kurulu bir PowerShell'de:
+Rust stable ve Visual Studio C++ Build Tools kurulu PowerShell:
 
     cd rust
     cargo test
@@ -15,8 +15,16 @@ Rust stable ve Visual Studio C++ Build Tools kurulu bir PowerShell'de:
 
 ## Durum
 
-İlk aşamada 33 raporun envanteri, tarih hesaplama, Türkçe biçimlendirme, karşılaştırma tabloları, site eşleştirme, CSV/Markdown tablo çıktısı, GA4/SC/AdSense saf REST dönüşümleri ve egui önizleme kabuğu eklendi. Bu sürüm Google'a bağlanmaz ve gerçek veri göstermez. Derleme/test sonucu alınmadan tamamlanmış kabul edilmez.
+1. 33 rapor tanımı, tarih hesapları, Türkçe biçimlendirme, dönem karşılaştırma, site eşleştirme, CSV/Markdown tablo çıktısı ve egui önizleme.
+2. OAuth masaüstü PKCE/state/loopback, mevcut Python refresh tokenını yalnızca okuma, bellek içi oturum ve yenileme, üç Google API için doğrudan REST, kaynak listeleme, 33 raporun yürütme motoru, temiz/şüpheli ve birleşik rapor için istek kapsamlı önbellek. API hataları ayrı raporlara yansır. Kısmi kaynak listesi diğer hizmetleri engellemez.
 
-Sonraki işler: OAuth masaüstü akışı (PKCE, state, loopback, refresh), ağ istemcisi, kaynak listeleme, canlı rapor yürütme, özel temiz/şüpheli raporlar, önbellek, ayar uyumluluğu, tam dışa aktarma, arayüz ve Windows kabul testi.
+Henüz Google bağlantısı arayüze bağlanmadı; gerçek hesapla test yapılmadı. Yeni OAuth anahtarları şu aşamada diske yazılmaz; eski Python tokenı varsa aynı OAuth istemcisi ve gerekli izinlerle yeniden kullanılabilir. Mevcut Python dosyaları değiştirilmez. Kimlik bilgilerini Git'e eklemeyin.
 
-Mevcut client_secret.json ve token.json dosyalarını depoya eklemeyin. Rust sürümünün credential geçişi ayrıca doğrulanacaktır.
+## Kalan işler
+
+- Arka plan işçisi ile UI bağlantısı, kaynak seçiciler, otomatik eşleştirme ve canlı tablo gösterimi.
+- Ayar ve dışa aktarma uyumluluğu; Windows'ta gerçek hesapla kabul testi.
+- Güvenli kalıcı oturum seçeneği, Cargo.lock, paket ve CI doğrulaması.
+- Hata senaryoları ve çevrimdışı HTTP entegrasyon testleri.
+
+Kaynaklar: https://developers.google.com/identity/protocols/oauth2/native-app ; https://developers.google.com/adsense/management/reference/rest/v2/accounts.reports/generate ; https://developers.google.com/analytics/devguides/config/admin/v1/rest/v1beta/accountSummaries/list

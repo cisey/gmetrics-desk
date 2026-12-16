@@ -1,0 +1,98 @@
+//! Google read-only REST client. No token or response body is logged.
+use crate::{auth::{self,Session},core::{Range,Rows},google,reports::Report};
+use reqwest::blocking::{Client,RequestBuilder};
+use serde_json::Value;
+use std::{collections::{BTreeMap,BTreeSet},path::Path};
+use url::Url;
+
+const ADMIN:&str="https://analyticsadmin.googleapis.com/v1beta";
+const GA:&str="https://analyticsdata.googleapis.com/v1beta";
+const SC:&str="https://searchconsole.googleapis.com/webmasters/v3";
+const ADS:&str="https://adsense.googleapis.com/v2";
+#[derive(Default,Debug)]
+pub struct Resources{pub properties:BTreeMap<String,String>,pub sites:Vec<String>,pub accounts:BTreeMap<String,String>,pub ad_sites:BTreeMap<String,Vec<String>>,pub warnings:Vec<String>}
+pub struct GoogleClient{http:Client,session:Session}
+fn array<'a>(v:&'a Value,k:&str)->&'a [Value]{v[k].as_array().map(Vec::as_slice).unwrap_or(&[])}
+fn resource(value:&str,prefix:&str)->Result<(),String>{
+    if value.strip_prefix(prefix).is_some_and(|v|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')){Ok(())}else{Err("Geçersiz Google kaynak kimliği".into())}
+}
+fn sc_url(site:&str)->Result<Url,String>{
+    let mut url=Url::parse(&format!("{SC}/sites/")).map_err(|_|"Search Console URL hatası")?;
+    url.path_segments_mut().map_err(|_|"Search Console URL hatası")?.pop_if_empty().push(site).push("searchAnalytics").push("query");Ok(url)
+}
+impl GoogleClient{
+    pub fn connect(secret:&Path,old_token:Option<&Path>)->Result<Self,String>{let http=auth::http_client()?;let session=auth::connect(&http,secret,old_token)?;Ok(Self{http,session})}
+    fn send(&mut self,request:RequestBuilder)->Result<Value,String>{
+        let token=self.session.token(&self.http)?;
+        let response=request.bearer_auth(token).send().map_err(|_|"Google API ağ isteği başarısız".to_owned())?;
+        let status=response.status();
+        if !status.is_success(){return Err(format!("Google API HTTP {}{}",status.as_u16(),match status.as_u16(){401=>" — yeniden bağlanın",403=>" — API erişimi veya izinleri kontrol edin",429=>" — kota sınırı",_=>""}));}
+        response.json().map_err(|_|"Google API JSON yanıtı okunamadı".into())
+    }
+    fn get(&mut self,url:&str,q:&[(String,String)])->Result<Value,String>{let req=self.http.get(url).query(q);self.send(req)}
+    fn pages(&mut self,url:&str,key:&str,size:u32)->Result<Vec<Value>,String>{
+        let mut out=vec![];let mut seen=BTreeSet::new();let mut next=String::new();
+        for _ in 0..1000{
+            let mut q=vec![("pageSize".into(),size.to_string())];
+            if !next.is_empty(){q.push(("pageToken".into(),next.clone()));}
+            let v=self.get(url,&q)?;out.extend(array(&v,key).iter().cloned());
+            next=v["nextPageToken"].as_str().unwrap_or("").into();
+            if next.is_empty(){return Ok(out);}
+            if !seen.insert(next.clone()){return Err("Google sayfalama döngüsü".into());}
+        }
+        Err("Google kaynak sayfalama sınırı".into())
+    }
+    pub fn resources(&mut self)->Result<Resources,String>{
+        let mut out=Resources::default();let mut failed=0;
+        match self.pages(&format!("{ADMIN}/accountSummaries"),"accountSummaries",200){
+            Ok(items)=>for a in items{for p in array(&a,"propertySummaries"){if let Some(id)=p["property"].as_str(){if resource(id,"properties/").is_ok(){let label=format!("{} ({})",p["displayName"].as_str().unwrap_or("GA4"),id.rsplit('/').next().unwrap_or(id));out.properties.insert(label,id.into());}}}},
+            Err(e)=>{failed+=1;out.warnings.push(format!("GA4: {e}"));}
+        }
+        match self.get(&format!("{SC}/sites"),&[]){
+            Ok(v)=>{out.sites=array(&v,"siteEntry").iter().filter(|s|s["permissionLevel"]!="siteUnverifiedUser").filter_map(|s|s["siteUrl"].as_str().map(str::to_owned)).collect();out.sites.sort();out.sites.dedup();}
+            Err(e)=>{failed+=1;out.warnings.push(format!("Search Console: {e}"));}
+        }
+        match self.pages(&format!("{ADS}/accounts"),"accounts",100){
+            Ok(items)=>for a in items{if let Some(id)=a["name"].as_str(){if resource(id,"accounts/").is_err(){continue;}
+                let label=format!("{} ({})",a["displayName"].as_str().unwrap_or("AdSense"),id.rsplit('/').next().unwrap_or(id));out.accounts.insert(label,id.into());
+                match self.pages(&format!("{ADS}/{id}/sites"),"sites",100){
+                    Ok(s)=>{let domains:BTreeSet<_>=s.iter().filter_map(|x|x["domain"].as_str().map(str::to_owned)).collect();out.ad_sites.insert(id.into(),domains.into_iter().collect());}
+                    Err(e)=>out.warnings.push(format!("AdSense site listesi: {e}")),
+                }
+            }},
+            Err(e)=>{failed+=1;out.warnings.push(format!("AdSense: {e}"));}
+        }
+        if failed==3{return Err(out.warnings.join(" · "));}
+        Ok(out)
+    }
+    pub fn ga(&mut self,prop:&str,r:&Report,range:Range,prev:Option<Range>,mode:u8,channels:&[String])->Result<(Rows,Option<Rows>),String>{
+        resource(prop,"properties/")?;
+        let body=google::ga_body(r.dims,r.metrics,range,prev,mode,channels,r.order_dim);
+        let req=self.http.post(format!("{GA}/{prop}:runReport")).json(&body);
+        let v=self.send(req)?;
+        let parsed=google::parse_ga(&v,r.dims,prev.is_some())?;
+        if parsed.0.values().chain(parsed.1.iter().flat_map(|p|p.values())).any(|v|v.len()!=r.metrics.len()){return Err("GA4 metrik sayısı uyuşmuyor".into());}
+        if v["rowCount"].as_u64().unwrap_or(0)>array(&v,"rows").len() as u64{return Err("GA4 raporu satır sınırını aştı; daha kısa dönem seçin".into());}
+        Ok(parsed)
+    }
+    pub fn sc(&mut self,site:&str,r:&Report,range:Range)->Result<Rows,String>{
+        let mut body=google::sc_body(r.dims,range);let url=sc_url(site)?;
+        let mut out=Rows::new();
+        for page in 0..20{
+            body["startRow"]=serde_json::json!(page*5000);
+            let req=self.http.post(url.clone()).json(&body);let v=self.send(req)?;
+            out.extend(google::parse_sc(&v,r.dims)?);
+            if array(&v,"rows").len()<5000{return Ok(out);}
+        }
+        Err("Search Console satır sınırı; daha kısa dönem seçin".into())
+    }
+    pub fn ads(&mut self,account:&str,site:Option<&str>,r:&Report,range:Range)->Result<Rows,String>{
+        resource(account,"accounts/")?;
+        let query=google::ad_query(r.dims,r.metrics,range,site,r.order_dim);
+        let v=self.get(&format!("{ADS}/{account}/reports:generate"),&query)?;
+        if v["totalMatchedRows"].as_str().and_then(|s|s.parse::<usize>().ok()).unwrap_or(0)>array(&v,"rows").len() && !r.dims.is_empty(){return Err("AdSense raporu satır sınırını aştı".into());}
+        google::parse_ad(&v,r.dims.len(),r.metrics.len())
+    }
+}
+#[cfg(test)]
+mod tests{use super::*;#[test]fn resource_ids(){assert!(resource("properties/123","properties/").is_ok());assert!(resource("accounts/pub-1","accounts/").is_ok());assert!(resource("properties/../x","properties/").is_err());}#[test]fn site_path(){let u=sc_url("https://example.com/a/").unwrap();assert!(u.as_str().contains("https:%2F%2Fexample.com%2Fa%2F"));assert!(u.as_str().ends_with("/searchAnalytics/query"));}}

@@ -1,0 +1,74 @@
+//! Report execution, with an isolated cache per fetch.
+use crate::{client::GoogleClient,core::{self,Cell,Column,Kind,Range,Rows,Table},reports::{Report,Source,REPORTS}};
+#[derive(Clone,Debug)]
+pub struct Selection{pub property:Option<String>,pub site:Option<String>,pub account:Option<String>,pub ad_site:Option<String>,pub range:Range,pub previous:Option<Range>,pub mode:u8,pub channels:Vec<String>}
+pub struct ReportResult{pub report:Report,pub result:Result<Table,String>}
+#[derive(Default)]
+struct Cache{split:Option<(Rows,Rows)>,ad_daily:Option<Rows>}
+fn metric(name:&str)->(&str,Kind){
+    use Kind::*;
+    match name{
+        "activeUsers"=>("Kullanıcı",Int),"newUsers"=>("Yeni kullanıcı",Int),"sessions"=>("Oturum",Int),"engagedSessions"=>("Etkileşimli oturum",Int),"screenPageViews"=>("Görüntüleme",Int),"screenPageViewsPerSession"=>("Oturum başı görüntüleme",Float),"averageSessionDuration"=>("Ort. oturum süresi",Duration),"engagementRate"=>("Etkileşim oranı",Percent),"bounceRate"=>("Hemen çıkma",Percent),"eventCount"=>("Olay sayısı",Int),"totalAdRevenue"=>("Reklam geliri",Money),"publisherAdImpressions"=>("Reklam gösterimi",Int),"publisherAdClicks"=>("Reklam tıklaması",Int),
+        "clicks"|"CLICKS"=>("Tıklama",Int),"impressions"|"IMPRESSIONS"=>("Gösterim",Int),"ctr"=>("TO (CTR)",Percent),"position"=>("Ort. sıra",Position),"ESTIMATED_EARNINGS"=>("Kazanç",Money),"PAGE_VIEWS"=>("Sayfa görüntüleme",Int),"PAGE_VIEWS_RPM"=>("Sayfa RPM",Money),"COST_PER_CLICK"=>("TBM",Money),"PAGE_VIEWS_CTR"=>("Sayfa TO",Percent),_=> (name,Float)
+    }
+}
+fn dimension(name:&str)->&str{match name{"pageTitle"=>"Sayfa başlığı","pagePath"=>"Sayfa yolu","landingPage"=>"Giriş sayfası","sessionDefaultChannelGroup"=>"Kanal","sessionSource"=>"Kaynak","sessionMedium"=>"Ortam","country"|"COUNTRY_NAME"=>"Ülke","city"=>"Şehir","device"|"deviceCategory"=>"Cihaz","browser"=>"Tarayıcı","operatingSystem"=>"İşletim sistemi","newVsReturning"=>"Kullanıcı türü","date"|"DATE"=>"Tarih","hour"=>"Saat","dayOfWeekName"=>"Gün","eventName"=>"Olay","query"=>"Sorgu","page"=>"Sayfa","PLATFORM_TYPE_NAME"=>"Platform","AD_UNIT_NAME"=>"Reklam birimi","OWNED_SITE_DOMAIN_NAME"=>"Site",_=>name}}
+fn col(s:&str,k:Kind)->Column{Column{label:s.into(),kind:k}}
+fn num(r:&Rows,key:&[String],i:usize)->f64{r.get(key).and_then(|v|v.get(i)).copied().unwrap_or(0.)}
+fn split_daily_table(clean:&Rows,bot:&Rows)->Table{
+    let keys:std::collections::BTreeSet<_>=clean.keys().chain(bot.keys()).cloned().collect();
+    Table{cols:vec![col("Tarih",Kind::Text),col("Temiz oturum",Kind::Int),col("Temiz etkileşimli",Kind::Int),col("Şüpheli oturum",Kind::Int),col("Şüpheli etkileşimli",Kind::Int)],
+        rows:keys.into_iter().filter_map(|k|Some(vec![Cell::Text(k.first()?.clone()),Cell::Number(num(clean,&k,0)),Cell::Number(num(clean,&k,1)),Cell::Number(num(bot,&k,0)),Cell::Number(num(bot,&k,1))])).collect(),..Default::default()}
+}
+fn split_summary_table(r:&Report,all:&Rows,clean:&Rows,bot:&Rows,prev:Option<&Rows>)->Table{
+    let mut t=Table{cols:vec![col("Metrik",Kind::Text),col("Temiz",Kind::Text),col("Şüpheli (Direct/Unassigned)",Kind::Text),col("Toplam",Kind::Text)],..Default::default()};
+    if prev.is_some(){t.cols.extend([col("Temiz (önceki dönem)",Kind::Text),col("Temiz değişim",Kind::Delta)]);}
+    for (i,m) in r.metrics.iter().enumerate(){let (label,k)=metric(m);let c=num(clean,&[],i);
+        let mut row=vec![Cell::Text(label.into()),Cell::Text(core::format_cell(&Cell::Number(c),k)),Cell::Text(core::format_cell(&Cell::Number(num(bot,&[],i)),k)),Cell::Text(core::format_cell(&Cell::Number(num(all,&[],i)),k))];
+        if let Some(p)=prev{let p=num(p,&[],i);row.extend([Cell::Text(core::format_cell(&Cell::Number(p),k)),core::delta(c,p)]);}
+        t.rows.push(row);t.row_invert.push(matches!(label,"Hemen çıkma"|"Ort. sıra"));
+    }
+    t
+}
+fn get_split(client:&mut GoogleClient,s:&Selection,cache:&mut Cache)->Result<(),String>{
+    if cache.split.is_none(){let prop=s.property.as_deref().ok_or("GA4 mülkü seçilmedi")?;
+        let r=REPORTS.iter().find(|r|r.special==Some("split_daily")).ok_or("Günlük rapor tanımı yok")?;
+        let (c,_)=client.ga(prop,r,s.range,None,1,&s.channels)?;
+        let (b,_)=client.ga(prop,r,s.range,None,2,&s.channels)?;cache.split=Some((c,b));}
+    Ok(())
+}
+fn get_ad_daily(client:&mut GoogleClient,s:&Selection,cache:&mut Cache)->Result<(),String>{
+    if cache.ad_daily.is_none(){let account=s.account.as_deref().ok_or("AdSense hesabı seçilmedi")?;
+        let r=REPORTS.iter().find(|r|r.source==Source::Ads&&r.dims==["DATE"]).ok_or("AdSense günlük rapor tanımı yok")?;
+        cache.ad_daily=Some(client.ads(account,s.ad_site.as_deref(),r,s.range)?);}
+    Ok(())
+}
+fn execute(client:&mut GoogleClient,r:&Report,s:&Selection,cache:&mut Cache)->Result<Table,String>{
+    let prev=if r.compare{s.previous}else{None};
+    let labels:Vec<_>=r.dims.iter().map(|d|dimension(d)).collect();
+    let specs:Vec<_>=r.metrics.iter().map(|m|metric(m)).collect();
+    let (c,p)=match r.source{
+        Source::Ga=>{
+            let prop=s.property.as_deref().ok_or("GA4 mülkü seçilmedi")?;
+            match r.special{
+                Some("split_daily")=>{get_split(client,s,cache)?;let (c,b)=cache.split.as_ref().ok_or("Günlük veri yok")?;return Ok(split_daily_table(c,b));}
+                Some("split_summary")=>{let (all,_)=client.ga(prop,r,s.range,None,0,&s.channels)?;let (c,p)=client.ga(prop,r,s.range,prev,1,&s.channels)?;let (b,_)=client.ga(prop,r,s.range,None,2,&s.channels)?;return Ok(split_summary_table(r,&all,&c,&b,p.as_ref()));}
+                _=>client.ga(prop,r,s.range,prev,s.mode,&s.channels)?
+            }
+        }
+        Source::Search=>{let site=s.site.as_deref().ok_or("Search Console sitesi seçilmedi")?;let c=client.sc(site,r,s.range)?;let p=prev.map(|p|client.sc(site,r,p)).transpose()?;(c,p)}
+        Source::Ads=>{let acct=s.account.as_deref().ok_or("AdSense hesabı seçilmedi")?;
+            let c=if r.dims==["DATE"]{get_ad_daily(client,s,cache)?;cache.ad_daily.clone().ok_or("Günlük AdSense verisi yok")?}else{client.ads(acct,s.ad_site.as_deref(),r,s.range)?};
+            let p=prev.map(|p|client.ads(acct,s.ad_site.as_deref(),r,p)).transpose()?;(c,p)}
+        Source::Combined=>{get_split(client,s,cache)?;get_ad_daily(client,s,cache)?;let (c,b)=cache.split.as_ref().ok_or("GA4 günlük veri yok")?;return Ok(core::combined(c,b,cache.ad_daily.as_ref().ok_or("AdSense günlük veri yok")?));}
+    };
+    Ok(core::compose(&labels,&specs,&c,p.as_ref(),r.order_dim))
+}
+pub fn fetch(client:&mut GoogleClient,s:&Selection,mut on_result:impl FnMut(ReportResult)){
+    let mut cache=Cache::default();
+    for r in REPORTS.iter().filter(|r|match r.source{Source::Ga=>s.property.is_some(),Source::Search=>s.site.is_some(),Source::Ads=>s.account.is_some(),Source::Combined=>s.property.is_some()&&s.account.is_some()}){
+        on_result(ReportResult{report:*r,result:execute(client,r,s,&mut cache)});
+    }
+}
+#[cfg(test)]
+mod tests{use super::*;#[test]fn labels_complete(){for r in REPORTS{for d in r.dims{assert_ne!(dimension(d),*d);}for m in r.metrics{assert_ne!(metric(m).0,*m);}}}#[test]fn daily_split(){let k=vec!["2026-12-01".into()];let c=Rows::from([(k.clone(),vec![8.,3.])]);let b=Rows::from([(k,vec![2.,1.])]);assert_eq!(split_daily_table(&c,&b).rows[0][4],Cell::Number(1.));}}
