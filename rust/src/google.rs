@@ -385,7 +385,10 @@ pub fn validate_ad(v: &Value, dims: &[&str], metrics: &[&str]) -> Result<(), Str
             return Err("AdSense gerçekleşen rapor tarihi eksik/geçersiz".into());
         }
     }
-    if report_date(&v["startDate"]).zip(report_date(&v["endDate"])).is_some_and(|(start, end)| start > end) {
+    if report_date(&v["startDate"])
+        .zip(report_date(&v["endDate"]))
+        .is_some_and(|(start, end)| start > end)
+    {
         return Err("AdSense gerçekleşen tarih aralığı ters".into());
     }
     Ok(())
@@ -706,7 +709,12 @@ mod date_integrity_tests {
         assert!(validate_date_rows(&rows, &["date"], range).is_err());
         assert!(validate_date_rows(&rows, &["DATE"], range).is_err());
         assert!(validate_date_rows(&Rows::new(), &["date"], range).is_ok());
-        assert!(validate_date_rows(&Rows::from([(vec!["invalid".into()], vec![1.])]), &["DATE"], range).is_err());
+        assert!(validate_date_rows(
+            &Rows::from([(vec!["invalid".into()], vec![1.])]),
+            &["DATE"],
+            range
+        )
+        .is_err());
     }
     #[test]
     fn extra_summary_cells_are_not_silently_shifted() {

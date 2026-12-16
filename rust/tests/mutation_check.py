@@ -11,7 +11,10 @@ target = root / "target"
 name = "engine::audit_regressions::split_uses_each_distinct_metric_and_missing_side"
 cmd = ["cargo", "test", "--locked", "--lib", name, "--", "--exact"]
 env = dict(os.environ, CARGO_TARGET_DIR=str(target))
-subprocess.run(cmd, cwd=root, env=env, check=True)
+baseline = subprocess.run(cmd, cwd=root, env=env, check=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+print(baseline.stdout)
+if f"{name} ... ok" not in baseline.stdout or "1 passed; 0 failed" not in baseline.stdout:
+    raise SystemExit("Exact original metric test did not run")
 with tempfile.TemporaryDirectory(prefix="gmetrics-audit-") as tmp:
     path = pathlib.Path(tmp)
     for filename in ("Cargo.toml", "Cargo.lock"):

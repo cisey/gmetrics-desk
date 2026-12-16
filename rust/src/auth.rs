@@ -387,8 +387,10 @@ fn parse_callback(target: &str, redirect: &str, state: &str) -> Result<Option<St
         .ok_or_else(|| "Google yetkilendirme kodu eksik".into())
 }
 fn callback(s: &mut TcpStream, redirect: &str, state: &str) -> Result<Option<String>, String> {
-    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+    s.set_nonblocking(false)
+        .and_then(|()| s.set_read_timeout(Some(Duration::from_secs(2))))
+        .and_then(|()| s.set_write_timeout(Some(Duration::from_secs(2))))
+        .map_err(|_| "OAuth geri dönüş bağlantısı yapılandırılamadı")?;
     let mut request = Vec::new();
     let mut buf = [0u8; 1024];
     let deadline = Instant::now() + Duration::from_secs(3);
