@@ -186,10 +186,6 @@ pub fn markdown_escape(s:&str)->String{
     let mut out=String::new();
     for c in s.chars(){
         match c{
-            '\r'|'\n'|'\t'=>' '.to_string(),
-            _=>String::new(),
-        };
-        match c{
             '\r'|'\n'|'\t'=>out.push(' '),
             '|'=>out.push('/'),
             '&'=>out.push_str("&amp;"),
