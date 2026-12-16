@@ -9,3 +9,5 @@ Denetim temeli: 8e4d9fb. Dot'un OSV taramasında üç bakım uyarısı; doğrula
 
 RustSec kaynakları: https://rustsec.org/advisories/RUSTSEC-2026-0543.html ; https://rustsec.org/advisories/RUSTSEC-2024-0436.html ; https://rustsec.org/advisories/RUSTSEC-2026-0192.html .
 Kilitli tarama ayrı CI iş akışına eklendi. Uyarıları yok sayan advisory listesi eklenmedi. Yeni tarama ve Windows ters bağımlılık ağacı sonuçları henüz alınmadı. Scheduled workflow GitHub varsayılan dalında dosya yer aldığında çalışır; bu dal main'e birleştirilmeden periyodik çalışma garantisi yoktur. Şimdilik push/PR ve manuel tetik kullanılır (manuel tetik için GitHub varsayılan dal şartı geçerli olabilir).
+
+Windows ters bağımlılık ağacı (CI 49742358067, job 153233793312): chrono doğrudan; paste Windows MSVC hedefinde bulunmuyor (tüm hedef lock dosyasında metal üzerinden); ttf-parser → owned_ttf_parser → ab_glyph → epaint → egui → eframe. Bakım uyarıları açık; Windows hedefi dışında paste'in durumu ayrıca değerlendirilmelidir.

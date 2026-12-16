@@ -1,164 +1,447 @@
 //! Google read-only REST client. No token or response body is logged.
-use crate::{auth::{self,Session},core::{Range,Rows},google,reports::Report,request_control::{self,Control}};
-use reqwest::blocking::{Client,RequestBuilder};
+use crate::{
+    auth::{self, Session},
+    core::{Range, Rows},
+    google,
+    reports::Report,
+    request_control::{self, Control},
+};
+use reqwest::blocking::{Client, RequestBuilder};
 use serde_json::Value;
-use std::{collections::{BTreeMap,BTreeSet},path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 use url::Url;
 
-const ADMIN:&str="https://analyticsadmin.googleapis.com/v1beta";
-const GA:&str="https://analyticsdata.googleapis.com/v1beta";
-const SC:&str="https://www.googleapis.com/webmasters/v3";
-const ADS:&str="https://adsense.googleapis.com/v2";
-#[derive(Default,Debug)]
-pub struct Resources{pub properties:BTreeMap<String,String>,pub sites:Vec<String>,pub accounts:BTreeMap<String,String>,pub ad_sites:BTreeMap<String,Vec<String>>,pub warnings:Vec<String>,pub session_origin:String}
-pub struct GoogleClient{http:Client,session:Session,ad_zones:BTreeMap<String,String>,metadata:BTreeMap<(String,String,Range,u8),crate::quality::Metadata>,control:Control,requests:usize}
-fn meta_key(r:&Report,range:Range,mode:u8)->(String,String,Range,u8){(format!("{:?}",r.source),r.name.into(),range,mode)}
-fn array<'a>(v:&'a Value,k:&str)->&'a [Value]{v[k].as_array().map(Vec::as_slice).unwrap_or(&[])}
-fn resource(value:&str,prefix:&str)->Result<(),String>{
-    if value.strip_prefix(prefix).is_some_and(|v|!v.is_empty()&&v.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')){Ok(())}else{Err("Geçersiz Google kaynak kimliği".into())}
+const ADMIN: &str = "https://analyticsadmin.googleapis.com/v1beta";
+const GA: &str = "https://analyticsdata.googleapis.com/v1beta";
+const SC: &str = "https://www.googleapis.com/webmasters/v3";
+const ADS: &str = "https://adsense.googleapis.com/v2";
+#[derive(Default, Debug)]
+pub struct Resources {
+    pub properties: BTreeMap<String, String>,
+    pub sites: Vec<String>,
+    pub accounts: BTreeMap<String, String>,
+    pub ad_sites: BTreeMap<String, Vec<String>>,
+    pub warnings: Vec<String>,
+    pub session_origin: String,
 }
-fn sc_url(site:&str)->Result<Url,String>{
-    let mut url=Url::parse(&format!("{SC}/sites/")).map_err(|_|"Search Console URL hatası")?;
-    url.path_segments_mut().map_err(|_|"Search Console URL hatası")?.pop_if_empty().push(site).push("searchAnalytics").push("query");Ok(url)
+pub struct GoogleClient {
+    http: Client,
+    session: Session,
+    ad_zones: BTreeMap<String, String>,
+    metadata: BTreeMap<(String, String, Range, u8), crate::quality::Metadata>,
+    control: Control,
+    requests: usize,
 }
-impl GoogleClient{
-    pub fn connect(secret:&Path,old_token:Option<&Path>,remember:bool,fresh:bool,control:Control)->Result<(Self,Vec<String>),String>{let http=auth::http_client()?;let (session,warnings)=auth::connect(&http,secret,old_token,remember,fresh,&control)?;Ok((Self{http,session,ad_zones:BTreeMap::new(),metadata:BTreeMap::new(),control,requests:0},warnings))}
-    pub fn clear_metadata(&mut self){self.metadata.clear();self.requests=0;}
-    pub fn report_metadata(&self,r:&Report,range:Range,mode:u8)->Option<crate::quality::Metadata>{self.metadata.get(&meta_key(r,range,mode)).cloned()}
-    fn send(&mut self,request:RequestBuilder)->Result<Value,String>{
-        let mut retries=0;let mut refreshed=false;
-        loop{
+fn meta_key(r: &Report, range: Range, mode: u8) -> (String, String, Range, u8) {
+    (format!("{:?}", r.source), r.name.into(), range, mode)
+}
+fn array<'a>(v: &'a Value, k: &str) -> &'a [Value] {
+    v[k].as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+fn resource(value: &str, prefix: &str) -> Result<(), String> {
+    if value.strip_prefix(prefix).is_some_and(|v| {
+        !v.is_empty()
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    }) {
+        Ok(())
+    } else {
+        Err("Geçersiz Google kaynak kimliği".into())
+    }
+}
+fn sc_url(site: &str) -> Result<Url, String> {
+    let mut url = Url::parse(&format!("{SC}/sites/")).map_err(|_| "Search Console URL hatası")?;
+    url.path_segments_mut()
+        .map_err(|_| "Search Console URL hatası")?
+        .pop_if_empty()
+        .push(site)
+        .push("searchAnalytics")
+        .push("query");
+    Ok(url)
+}
+impl GoogleClient {
+    pub fn connect(
+        secret: &Path,
+        old_token: Option<&Path>,
+        remember: bool,
+        fresh: bool,
+        control: Control,
+    ) -> Result<(Self, Vec<String>), String> {
+        let http = auth::http_client()?;
+        let (session, warnings) =
+            auth::connect(&http, secret, old_token, remember, fresh, &control)?;
+        Ok((
+            Self {
+                http,
+                session,
+                ad_zones: BTreeMap::new(),
+                metadata: BTreeMap::new(),
+                control,
+                requests: 0,
+            },
+            warnings,
+        ))
+    }
+    pub fn clear_metadata(&mut self) {
+        self.metadata.clear();
+        self.requests = 0;
+    }
+    pub fn report_metadata(
+        &self,
+        r: &Report,
+        range: Range,
+        mode: u8,
+    ) -> Option<crate::quality::Metadata> {
+        self.metadata.get(&meta_key(r, range, mode)).cloned()
+    }
+    fn send(&mut self, request: RequestBuilder) -> Result<Value, String> {
+        let mut retries = 0;
+        let mut refreshed = false;
+        loop {
             self.control.check()?;
-            if self.requests>=250{return Err("Bu işlem için 250 API istek güvenlik sınırı aşıldı".into());}
-            let token=self.session.token(&self.http)?;
+            if self.requests >= 250 {
+                return Err("Bu işlem için 250 API istek güvenlik sınırı aşıldı".into());
+            }
+            let token = self.session.token(&self.http)?;
             self.control.check()?;
-            self.requests+=1;
-            let req=request.try_clone().ok_or("Google isteği yeniden oluşturulamadı")?;
-            let result=req.bearer_auth(token).send();
+            self.requests += 1;
+            let req = request
+                .try_clone()
+                .ok_or("Google isteği yeniden oluşturulamadı")?;
+            let result = req.bearer_auth(token).send();
             self.control.check()?;
-            let response=match result{
-                Ok(r)=>r,
-                Err(e) if (e.is_timeout()||e.is_connect())&&retries<request_control::MAX_RETRIES=>{
-                    let delay=std::time::Duration::from_secs(1<<retries);retries+=1;self.control.wait(delay)?;continue;
+            let response = match result {
+                Ok(r) => r,
+                Err(e)
+                    if (e.is_timeout() || e.is_connect())
+                        && retries < request_control::MAX_RETRIES =>
+                {
+                    let delay = std::time::Duration::from_secs(1 << retries);
+                    retries += 1;
+                    self.control.wait(delay)?;
+                    continue;
                 }
-                Err(_)=>return Err("Google API ağ isteği başarısız".into()),
+                Err(_) => return Err("Google API ağ isteği başarısız".into()),
             };
-            let status=response.status();
-            if status.as_u16()==401&&!refreshed{refreshed=true;self.session.invalidate();continue;}
-            if !status.is_success(){
-                let header=response.headers().get(reqwest::header::RETRY_AFTER);
-                let retry_after=header.and_then(|h|h.to_str().ok());
-                if header.is_none()||retry_after.is_some(){
-                    if let Some(delay)=request_control::retry_delay(status.as_u16(),retries,retry_after,chrono::Utc::now()){
-                        drop(response);retries+=1;self.control.wait(delay)?;continue;
+            let status = response.status();
+            if status.as_u16() == 401 && !refreshed {
+                refreshed = true;
+                self.session.invalidate();
+                continue;
+            }
+            if !status.is_success() {
+                let header = response.headers().get(reqwest::header::RETRY_AFTER);
+                let retry_after = header.and_then(|h| h.to_str().ok());
+                if header.is_none() || retry_after.is_some() {
+                    if let Some(delay) = request_control::retry_delay(
+                        status.as_u16(),
+                        retries,
+                        retry_after,
+                        chrono::Utc::now(),
+                    ) {
+                        drop(response);
+                        retries += 1;
+                        self.control.wait(delay)?;
+                        continue;
                     }
                 }
-                return Err(format!("Google API HTTP {}{}",status.as_u16(),match status.as_u16(){401=>" — yeniden bağlanın",403=>" — API erişimi veya izinleri kontrol edin",429=>" — kota sınırı; daha sonra yeniden deneyin",_=>""}));
+                return Err(format!(
+                    "Google API HTTP {}{}",
+                    status.as_u16(),
+                    match status.as_u16() {
+                        401 => " — yeniden bağlanın",
+                        403 => " — API erişimi veya izinleri kontrol edin",
+                        429 => " — kota sınırı; daha sonra yeniden deneyin",
+                        _ => "",
+                    }
+                ));
             }
-            let parsed=response.json().map_err(|_|"Google API JSON yanıtı okunamadı".to_owned());
-            self.control.check()?;return parsed;
+            let parsed = response
+                .json()
+                .map_err(|_| "Google API JSON yanıtı okunamadı".to_owned());
+            self.control.check()?;
+            return parsed;
         }
     }
-    fn get(&mut self,url:&str,q:&[(String,String)])->Result<Value,String>{let req=self.http.get(url).query(q);self.send(req)}
-    fn pages(&mut self,url:&str,key:&str,size:u32)->Result<Vec<Value>,String>{
-        let mut out=vec![];let mut seen=BTreeSet::new();let mut next=String::new();
-        for _ in 0..1000{
-            let mut q=vec![("pageSize".into(),size.to_string())];
-            if !next.is_empty(){q.push(("pageToken".into(),next.clone()));}
-            let v=self.get(url,&q)?;
-            if !v.is_object()||v.get("error").is_some()||v.get(key).is_some_and(|x|!x.is_array())||v.get("nextPageToken").is_some_and(|x|!x.is_string()){return Err("Google kaynak listesi şeması geçersiz".into());}
-            out.extend(array(&v,key).iter().cloned());
-            next=v["nextPageToken"].as_str().unwrap_or("").into();
-            if next.is_empty(){return Ok(out);}
-            if !seen.insert(next.clone()){return Err("Google sayfalama döngüsü".into());}
+    fn get(&mut self, url: &str, q: &[(String, String)]) -> Result<Value, String> {
+        let req = self.http.get(url).query(q);
+        self.send(req)
+    }
+    fn pages(&mut self, url: &str, key: &str, size: u32) -> Result<Vec<Value>, String> {
+        let mut out = vec![];
+        let mut seen = BTreeSet::new();
+        let mut next = String::new();
+        for _ in 0..1000 {
+            let mut q = vec![("pageSize".into(), size.to_string())];
+            if !next.is_empty() {
+                q.push(("pageToken".into(), next.clone()));
+            }
+            let v = self.get(url, &q)?;
+            if !v.is_object()
+                || v.get("error").is_some()
+                || v.get(key).is_some_and(|x| !x.is_array())
+                || v.get("nextPageToken").is_some_and(|x| !x.is_string())
+            {
+                return Err("Google kaynak listesi şeması geçersiz".into());
+            }
+            out.extend(array(&v, key).iter().cloned());
+            next = v["nextPageToken"].as_str().unwrap_or("").into();
+            if next.is_empty() {
+                return Ok(out);
+            }
+            if !seen.insert(next.clone()) {
+                return Err("Google sayfalama döngüsü".into());
+            }
         }
         Err("Google kaynak sayfalama sınırı".into())
     }
-    pub fn resources(&mut self)->Result<Resources,String>{
-        let mut out=Resources{session_origin:self.session.origin().label().into(),..Default::default()};let mut failed=0;
-        match self.pages(&format!("{ADMIN}/accountSummaries"),"accountSummaries",200){
-            Ok(items)=>for a in items{for p in array(&a,"propertySummaries"){if let Some(id)=p["property"].as_str(){if resource(id,"properties/").is_ok(){let label=format!("{} ({})",p["displayName"].as_str().unwrap_or("GA4"),id.rsplit('/').next().unwrap_or(id));out.properties.insert(label,id.into());}}}},
-            Err(e)=>{failed+=1;out.warnings.push(format!("GA4: {e}"));}
-        }
-        match self.get(&format!("{SC}/sites"),&[]){
-            Ok(v)=>{out.sites=array(&v,"siteEntry").iter().filter(|s|s["permissionLevel"]!="siteUnverifiedUser").filter_map(|s|s["siteUrl"].as_str().map(str::to_owned)).collect();out.sites.sort();out.sites.dedup();}
-            Err(e)=>{failed+=1;out.warnings.push(format!("Search Console: {e}"));}
-        }
-        match self.pages(&format!("{ADS}/accounts"),"accounts",100){
-            Ok(items)=>for a in items{if let Some(id)=a["name"].as_str(){if resource(id,"accounts/").is_err(){continue;}
-                let label=format!("{} ({})",a["displayName"].as_str().unwrap_or("AdSense"),id.rsplit('/').next().unwrap_or(id));out.accounts.insert(label,id.into());if let Some(zone)=crate::quality::zone(a["timeZone"]["id"].as_str()){self.ad_zones.insert(id.into(),zone);}
-                match self.pages(&format!("{ADS}/{id}/sites"),"sites",100){
-                    Ok(s)=>{let domains:BTreeSet<_>=s.iter().filter_map(|x|x["domain"].as_str().map(str::to_owned)).collect();out.ad_sites.insert(id.into(),domains.into_iter().collect());}
-                    Err(e)=>out.warnings.push(format!("AdSense site listesi: {e}")),
+    pub fn resources(&mut self) -> Result<Resources, String> {
+        let mut out = Resources {
+            session_origin: self.session.origin().label().into(),
+            ..Default::default()
+        };
+        let mut failed = 0;
+        match self.pages(
+            &format!("{ADMIN}/accountSummaries"),
+            "accountSummaries",
+            200,
+        ) {
+            Ok(items) => {
+                for a in items {
+                    for p in array(&a, "propertySummaries") {
+                        if let Some(id) = p["property"].as_str() {
+                            if resource(id, "properties/").is_ok() {
+                                let label = format!(
+                                    "{} ({})",
+                                    p["displayName"].as_str().unwrap_or("GA4"),
+                                    id.rsplit('/').next().unwrap_or(id)
+                                );
+                                out.properties.insert(label, id.into());
+                            }
+                        }
+                    }
                 }
-            }},
-            Err(e)=>{failed+=1;out.warnings.push(format!("AdSense: {e}"));}
+            }
+            Err(e) => {
+                failed += 1;
+                out.warnings.push(format!("GA4: {e}"));
+            }
+        }
+        match self.get(&format!("{SC}/sites"), &[]) {
+            Ok(v) => {
+                out.sites = array(&v, "siteEntry")
+                    .iter()
+                    .filter(|s| s["permissionLevel"] != "siteUnverifiedUser")
+                    .filter_map(|s| s["siteUrl"].as_str().map(str::to_owned))
+                    .collect();
+                out.sites.sort();
+                out.sites.dedup();
+            }
+            Err(e) => {
+                failed += 1;
+                out.warnings.push(format!("Search Console: {e}"));
+            }
+        }
+        match self.pages(&format!("{ADS}/accounts"), "accounts", 100) {
+            Ok(items) => {
+                for a in items {
+                    if let Some(id) = a["name"].as_str() {
+                        if resource(id, "accounts/").is_err() {
+                            continue;
+                        }
+                        let label = format!(
+                            "{} ({})",
+                            a["displayName"].as_str().unwrap_or("AdSense"),
+                            id.rsplit('/').next().unwrap_or(id)
+                        );
+                        out.accounts.insert(label, id.into());
+                        if let Some(zone) = crate::quality::zone(a["timeZone"]["id"].as_str()) {
+                            self.ad_zones.insert(id.into(), zone);
+                        }
+                        match self.pages(&format!("{ADS}/{id}/sites"), "sites", 100) {
+                            Ok(s) => {
+                                let domains: BTreeSet<_> = s
+                                    .iter()
+                                    .filter_map(|x| x["domain"].as_str().map(str::to_owned))
+                                    .collect();
+                                out.ad_sites
+                                    .insert(id.into(), domains.into_iter().collect());
+                            }
+                            Err(e) => out.warnings.push(format!("AdSense site listesi: {e}")),
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                out.warnings.push(format!("AdSense: {e}"));
+            }
         }
         self.control.check()?;
-        if failed==3{return Err(out.warnings.join(" · "));}
+        if failed == 3 {
+            return Err(out.warnings.join(" · "));
+        }
         Ok(out)
     }
-    pub fn ga(&mut self,prop:&str,r:&Report,range:Range,prev:Option<Range>,mode:u8,channels:&[String])->Result<(Rows,Option<Rows>),String>{
-        resource(prop,"properties/")?;
-        let mut body=google::ga_body(r.dims,r.metrics,range,prev,mode,channels,r.order_dim);
-        let mut current=Rows::new();let mut previous=prev.map(|_|Rows::new());let mut offset=0usize;let mut expected_total=None;let mut report_meta:Option<crate::quality::Metadata>=None;
-        for _ in 0..20{
-            body["offset"]=serde_json::json!(offset.to_string());
-            let req=self.http.post(format!("{GA}/{prop}:runReport")).json(&body);
-            let v=self.send(req)?;
-            google::validate_ga(&v,r.dims,r.metrics,prev.is_some())?;
-            let page_meta=google::ga_metadata(&v);
-            if let Some(m)=report_meta.as_mut(){
-                if m.currency!=page_meta.currency||m.zone!=page_meta.zone{return Err("GA4 sayfalar arası birim veya saat dilimi değişti".into());}
-                m.partial|=page_meta.partial;
-                for note in page_meta.notes{if !m.notes.contains(&note){m.notes.push(note);}}
-            }else{report_meta=Some(page_meta);}
-            let parsed=google::parse_ga(&v,r.dims,prev.is_some())?;
-            if parsed.0.values().chain(parsed.1.iter().flat_map(|p|p.values())).any(|v|v.len()!=r.metrics.len()){return Err("GA4 metrik sayısı uyuşmuyor".into());}
-            let count=array(&v,"rows").len();let total=match v.get("rowCount"){
-                Some(n)=>n.as_u64().or_else(||n.as_str()?.parse().ok()).ok_or("GA4 rowCount geçersiz")?,
-                None if offset==0&&count==0=>0,
-                None=>return Err("GA4 rowCount eksik; sayfalama bütünlüğü doğrulanamadı".into()),
+    pub fn ga(
+        &mut self,
+        prop: &str,
+        r: &Report,
+        range: Range,
+        prev: Option<Range>,
+        mode: u8,
+        channels: &[String],
+    ) -> Result<(Rows, Option<Rows>), String> {
+        resource(prop, "properties/")?;
+        let mut body = google::ga_body(r.dims, r.metrics, range, prev, mode, channels, r.order_dim);
+        let mut current = Rows::new();
+        let mut previous = prev.map(|_| Rows::new());
+        let mut offset = 0usize;
+        let mut expected_total = None;
+        let mut report_meta: Option<crate::quality::Metadata> = None;
+        for _ in 0..20 {
+            body["offset"] = serde_json::json!(offset.to_string());
+            let req = self.http.post(format!("{GA}/{prop}:runReport")).json(&body);
+            let v = self.send(req)?;
+            google::validate_ga(&v, r.dims, r.metrics, prev.is_some())?;
+            let page_meta = google::ga_metadata(&v);
+            if let Some(m) = report_meta.as_mut() {
+                if m.currency != page_meta.currency || m.zone != page_meta.zone {
+                    return Err("GA4 sayfalar arası birim veya saat dilimi değişti".into());
+                }
+                m.partial |= page_meta.partial;
+                for note in page_meta.notes {
+                    if !m.notes.contains(&note) {
+                        m.notes.push(note);
+                    }
+                }
+            } else {
+                report_meta = Some(page_meta);
+            }
+            let parsed = google::parse_ga(&v, r.dims, prev.is_some())?;
+            if parsed
+                .0
+                .values()
+                .chain(parsed.1.iter().flat_map(|p| p.values()))
+                .any(|v| v.len() != r.metrics.len())
+            {
+                return Err("GA4 metrik sayısı uyuşmuyor".into());
+            }
+            let count = array(&v, "rows").len();
+            let total = match v.get("rowCount") {
+                Some(n) => n
+                    .as_u64()
+                    .or_else(|| n.as_str()?.parse().ok())
+                    .ok_or("GA4 rowCount geçersiz")?,
+                None if offset == 0 && count == 0 => 0,
+                None => return Err("GA4 rowCount eksik; sayfalama bütünlüğü doğrulanamadı".into()),
             };
-            if expected_total.is_some_and(|old|old!=total){return Err("GA4 sayfalama toplamı değişti".into());}
-            expected_total=Some(total);
-            if total < (offset+count) as u64{return Err("GA4 satır sayısı değişti; raporu tekrar getirin".into());}
-            if parsed.0.len()+parsed.1.as_ref().map_or(0,Rows::len)!=count{return Err("GA4 yanıtında yinelenen satırlar var".into());}
-            for (k,values) in parsed.0{if current.insert(k,values).is_some(){return Err("GA4 sayfalama sırasında yinelenen satır".into());}}
-            if let (Some(target),Some(page))=(previous.as_mut(),parsed.1){for (k,values) in page{if target.insert(k,values).is_some(){return Err("GA4 karşılaştırma sayfasında yinelenen satır".into());}}}
-            offset+=count;
-            if offset as u64>=total{
-                if let Some(m)=report_meta{self.metadata.insert(meta_key(r,range,mode),m.clone());if let Some(p)=prev{self.metadata.insert(meta_key(r,p,mode),m);}}
-                return Ok((current,previous));}
-            if count==0{return Err("GA4 eksik sayfa döndürdü".into());}
+            if expected_total.is_some_and(|old| old != total) {
+                return Err("GA4 sayfalama toplamı değişti".into());
+            }
+            expected_total = Some(total);
+            if total < (offset + count) as u64 {
+                return Err("GA4 satır sayısı değişti; raporu tekrar getirin".into());
+            }
+            if parsed.0.len() + parsed.1.as_ref().map_or(0, Rows::len) != count {
+                return Err("GA4 yanıtında yinelenen satırlar var".into());
+            }
+            for (k, values) in parsed.0 {
+                if current.insert(k, values).is_some() {
+                    return Err("GA4 sayfalama sırasında yinelenen satır".into());
+                }
+            }
+            if let (Some(target), Some(page)) = (previous.as_mut(), parsed.1) {
+                for (k, values) in page {
+                    if target.insert(k, values).is_some() {
+                        return Err("GA4 karşılaştırma sayfasında yinelenen satır".into());
+                    }
+                }
+            }
+            offset += count;
+            if offset as u64 >= total {
+                if let Some(m) = report_meta {
+                    self.metadata.insert(meta_key(r, range, mode), m.clone());
+                    if let Some(p) = prev {
+                        self.metadata.insert(meta_key(r, p, mode), m);
+                    }
+                }
+                return Ok((current, previous));
+            }
+            if count == 0 {
+                return Err("GA4 eksik sayfa döndürdü".into());
+            }
         }
         Err("GA4 raporu sayfalama sınırını aştı; daha kısa dönem seçin".into())
     }
-    pub fn sc(&mut self,site:&str,r:&Report,range:Range)->Result<Rows,String>{
-        let mut body=google::sc_body(r.dims,range);let url=sc_url(site)?;
-        let mut out=Rows::new();
-        for page in 0..20{
-            body["startRow"]=serde_json::json!(page*5000);
-            let req=self.http.post(url.clone()).json(&body);let v=self.send(req)?;
-            for (k,values) in google::parse_sc(&v,r.dims)?{if out.insert(k,values).is_some(){return Err("Search Console sayfalama sırasında yinelenen satır".into());}}
-            if array(&v,"rows").len()<5000{
+    pub fn sc(&mut self, site: &str, r: &Report, range: Range) -> Result<Rows, String> {
+        let mut body = google::sc_body(r.dims, range);
+        let url = sc_url(site)?;
+        let mut out = Rows::new();
+        for page in 0..20 {
+            body["startRow"] = serde_json::json!(page * 5000);
+            let req = self.http.post(url.clone()).json(&body);
+            let v = self.send(req)?;
+            for (k, values) in google::parse_sc(&v, r.dims)? {
+                if out.insert(k, values).is_some() {
+                    return Err("Search Console sayfalama sırasında yinelenen satır".into());
+                }
+            }
+            if array(&v, "rows").len() < 5000 {
                 let mut m=crate::quality::Metadata{zone:Some("America/Los_Angeles".into()),notes:vec!["Search Console kesinleşmiş (final) veri; son günler henüz hazır olmayabilir, ayrıntı kapsamı garanti edilmez".into()],..Default::default()};
-                if out.is_empty(){m.partial=true;m.notes.push("Search Console ölçülmüş satır döndürmedi".into());}
-                self.metadata.insert(meta_key(r,range,0),m);return Ok(out);
+                if out.is_empty() {
+                    m.partial = true;
+                    m.notes
+                        .push("Search Console ölçülmüş satır döndürmedi".into());
+                }
+                self.metadata.insert(meta_key(r, range, 0), m);
+                return Ok(out);
             }
         }
         Err("Search Console satır sınırı; daha kısa dönem seçin".into())
     }
-    pub fn ads(&mut self,account:&str,site:Option<&str>,r:&Report,range:Range)->Result<Rows,String>{
-        resource(account,"accounts/")?;
-        let query=google::ad_query(r.dims,r.metrics,range,site,r.order_dim);
-        let v=self.get(&format!("{ADS}/{account}/reports:generate"),&query)?;
-        google::validate_ad(&v,r.dims,r.metrics)?;
-        if v["totalMatchedRows"].as_u64().or_else(||v["totalMatchedRows"].as_str()?.parse().ok()).unwrap_or(0)>array(&v,"rows").len() as u64 && !r.dims.is_empty(){return Err("AdSense raporu satır sınırını aştı".into());}
-        let rows=google::parse_ad(&v,r.dims.len(),r.metrics.len())?;
-        let meta=google::ad_metadata(&v,self.ad_zones.get(account).cloned(),range);
-        self.metadata.insert(meta_key(r,range,0),meta);Ok(rows)
+    pub fn ads(
+        &mut self,
+        account: &str,
+        site: Option<&str>,
+        r: &Report,
+        range: Range,
+    ) -> Result<Rows, String> {
+        resource(account, "accounts/")?;
+        let query = google::ad_query(r.dims, r.metrics, range, site, r.order_dim);
+        let v = self.get(&format!("{ADS}/{account}/reports:generate"), &query)?;
+        google::validate_ad(&v, r.dims, r.metrics)?;
+        if v["totalMatchedRows"]
+            .as_u64()
+            .or_else(|| v["totalMatchedRows"].as_str()?.parse().ok())
+            .unwrap_or(0)
+            > array(&v, "rows").len() as u64
+            && !r.dims.is_empty()
+        {
+            return Err("AdSense raporu satır sınırını aştı".into());
+        }
+        let rows = google::parse_ad(&v, r.dims.len(), r.metrics.len())?;
+        let meta = google::ad_metadata(&v, self.ad_zones.get(account).cloned(), range);
+        self.metadata.insert(meta_key(r, range, 0), meta);
+        Ok(rows)
     }
 }
 #[cfg(test)]
-mod tests{use super::*;#[test]fn resource_ids(){assert!(resource("properties/123","properties/").is_ok());assert!(resource("accounts/pub-1","accounts/").is_ok());assert!(resource("properties/../x","properties/").is_err());}#[test]fn site_path(){let u=sc_url("https://example.com/a/").unwrap();assert!(u.as_str().contains("https:%2F%2Fexample.com%2Fa%2F"));assert!(u.as_str().ends_with("/searchAnalytics/query"));}}
+mod tests {
+    use super::*;
+    #[test]
+    fn resource_ids() {
+        assert!(resource("properties/123", "properties/").is_ok());
+        assert!(resource("accounts/pub-1", "accounts/").is_ok());
+        assert!(resource("properties/../x", "properties/").is_err());
+    }
+    #[test]
+    fn site_path() {
+        let u = sc_url("https://example.com/a/").unwrap();
+        assert!(u.as_str().contains("https:%2F%2Fexample.com%2Fa%2F"));
+        assert!(u.as_str().ends_with("/searchAnalytics/query"));
+    }
+}
