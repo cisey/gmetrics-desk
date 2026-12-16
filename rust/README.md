@@ -51,3 +51,7 @@ API kaynakları: https://developers.google.com/webmaster-tools/v1/searchanalytic
 10. Kod incelemesi: önceki GA4 seçimine ait SC/AdSense sitesinin yanlışlıkla kalması önlendi; birden fazla aday varsa otomatik seçim yapılmaz, AdSense eşleşmezse site veya tüm hesap açıkça seçilmelidir. Boş ortalama/oran/sıra değerleri sıfır olarak gösterilmez (normal rapor tabloları). Ekrandaki rapor kaynakları gösterilir; bağlantı kesilince bellekteki tablolar temizlenir, önceden kaydedilen dosyalar korunur. Gerçek hesap ve fiziksel Windows GUI testi hâlâ gerekli. Bu, geliştirici kod incelemesidir, bağımsız dış denetim değildir.
 
 11. Temiz/şüpheli özetinde eksik ortalama/oranlar boş gösterilir. AD+GA günlük birleşimde eksik kaynak satırları ve hesaplanamayan 1000 oturum başına gelir boş bırakılır; eksik kazanç yanlışlıkla sıfır gelir sayılmaz. Bu, Python'daki varsayılan sıfır doldurma davranışından bilinçli doğruluk farkıdır.
+
+## Bağımsız denetim düzeltme süreci
+
+Dot'un 16 Aralık 2026 tarihli 17 bulgusu [AUDIT_TRACKER.md](AUDIT_TRACKER.md) dosyasında izlenir. Bu kayıtlar tamamlanmış iş iddiası değildir. 8e4d9fb denetim temeli; main'e birleştirme yasak. İlk düzeltme eksik değerleri sıfırdan ayırır, üretim GA/AdSense başlık doğrulaması, günlük metrik ve son rapor iptal regresyonlarını ekler. SC yasal boş yanıtı bilinmeyen değer olarak korunur. Önceki sıfır varsayımını bekleyen tek test artık daha sıkı boş ve değişim beklentisine sahiptir; yeni açık sıfır testi -100% değerini zorunlu kılar. CI henüz doğrulanmadı.

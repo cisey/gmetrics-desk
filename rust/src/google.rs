@@ -37,13 +37,19 @@ fn fix_date(s:&str)->String{
 }
 pub fn parse_ga(v:&Value,dims:&[&str],dual:bool)->Result<(Rows,Option<Rows>),String>{
     let idx=list(&v["dimensionHeaders"]).iter().position(|h|h["name"]=="dateRange").unwrap_or(dims.len());
+    if let Some(headers)=v.get("dimensionHeaders"){
+        let headers=headers.as_array().ok_or("GA4 boyut başlıkları geçersiz")?;
+        let names=headers.iter().map(|h|h["name"].as_str().ok_or("GA4 boyut adı eksik")).collect::<Result<Vec<_>,_>>()?;
+        let actual:Vec<_>=names.iter().copied().filter(|n|!dual||*n!="dateRange").collect();
+        if actual!=dims || (dual&&names.iter().filter(|n|**n=="dateRange").count()!=1){return Err("GA4 boyut başlıkları uyuşmuyor".into());}
+    }
     let mut cur=Rows::new();let mut prev=Rows::new();
     for row in response_rows(v)?{
-        let raw:Vec<_>=list(&row["dimensionValues"]).iter().map(|v|v["value"].as_str().unwrap_or("")).collect();
+        let raw:Vec<_>=list(&row["dimensionValues"]).iter().map(|v|v["value"].as_str().ok_or("GA4 boyut değeri geçersiz")).collect::<Result<Vec<_>,_>>()?;
         let range=if dual{raw.get(idx).copied().ok_or("GA4 dateRange eksik")?}else{"cur"};
         let parts:Vec<_>=raw.iter().enumerate().filter(|(i,_)|!dual||*i!=idx).map(|(_,x)|*x).collect();
         if parts.len()!=dims.len(){return Err("GA4 boyut sayısı uyuşmuyor".into());}
-        let key=dims.iter().zip(parts).map(|(d,x)|if *d=="date"{fix_date(x)}else{x.into()}).collect();
+        let key=dims.iter().zip(parts).map(|(d,x)|if *d=="date"{let date=fix_date(x);chrono::NaiveDate::parse_from_str(&date,"%Y-%m-%d").map(|_|date).map_err(|_|"GA4 tarih değeri geçersiz")}else{Ok(x.into())}).collect::<Result<Vec<_>,_>>()?;
         let metrics=list(&row["metricValues"]).iter().map(|v|num(&v["value"])).collect::<Result<Vec<_>,_>>()?;
         let target=match range{"cur"|"date_range_0"=>&mut cur,"prev"|"date_range_1" if dual=>&mut prev,_=>return Err("Bilinmeyen GA4 dönem adı".into())};
         if target.insert(key,metrics).is_some(){return Err("GA4 yinelenen boyut satırı".into());}
@@ -59,7 +65,7 @@ pub fn parse_sc(v:&Value,dims:&[&str])->Result<Rows,String>{
     for r in response_rows(v)?{
         let keys=list(&r["keys"]);
         if keys.len()!=dims.len(){return Err("SC boyut sayısı uyuşmuyor".into());}
-        let key=dims.iter().zip(keys).map(|(d,k)|{let s=k.as_str().unwrap_or("");if *d=="country"{s.to_uppercase()}else{s.into()}}).collect();
+        let key=dims.iter().zip(keys).map(|(d,k)|{let s=k.as_str().ok_or("SC boyut değeri geçersiz")?;if *d=="date"{chrono::NaiveDate::parse_from_str(s,"%Y-%m-%d").map_err(|_|"SC tarih değeri geçersiz")?;}Ok::<String,&str>(if *d=="country"{s.to_uppercase()}else{s.into()})}).collect::<Result<Vec<_>,_>>()?;
         let metrics=["clicks","impressions","ctr","position"].iter().map(|m|num(&r[*m])).collect::<Result<Vec<_>,_>>()?;
         if out.insert(key,metrics).is_some(){return Err("Search Console yinelenen boyut satırı".into());}
     }
@@ -90,7 +96,7 @@ pub fn parse_ad(v:&Value,nd:usize,nm:usize)->Result<Rows,String>{
         for r in rows{
             let cells=list(&r["cells"]);
             if cells.len()!=nd+nm{return Err("AdSense sütun sayısı uyuşmuyor".into());}
-            let key=cells[..nd].iter().map(|c|c["value"].as_str().unwrap_or("").to_owned()).collect();
+            let key=cells[..nd].iter().map(|c|c["value"].as_str().map(str::to_owned).ok_or("AdSense boyut değeri geçersiz")).collect::<Result<Vec<_>,_>>()?;
             if out.insert(key,cells[nd..].iter().map(|c|num(&c["value"])).collect::<Result<Vec<_>,_>>()?).is_some(){return Err("AdSense yinelenen boyut satırı".into());}
         }
     }
@@ -103,4 +109,58 @@ mod tests{
     #[test] fn sc_country(){let v=json!({"rows":[{"keys":["tur"],"clicks":2,"impressions":10,"ctr":0.2,"position":3.0}]});assert_eq!(parse_sc(&v,&["country"]).unwrap()[&vec!["TUR".into()]][0],2.);}
     #[test] fn ads_totals(){let v=json!({"totals":{"cells":[{"value":"4.2"},{"value":"8"}]}});assert_eq!(parse_ad(&v,0,2).unwrap()[&Vec::<String>::new()],vec![4.2,8.]);}
     #[test] fn channel_modes(){assert!(mode_filter(0,&[]).is_none());assert!(mode_filter(1,&[]).unwrap().get("notExpression").is_some());}
+}
+
+// Production transport validates the complete service response before decoding rows.
+// The lower-level decoders also accept minimal fixtures used by the existing parser tests.
+fn header_names<'a>(v:&'a Value,key:&str)->Result<Vec<&'a str>,String>{
+    v.get(key).and_then(Value::as_array).ok_or_else(||format!("{key} başlığı eksik"))?.iter().map(|h|h["name"].as_str().ok_or_else(||format!("{key} başlık adı eksik"))).collect()
+}
+pub fn validate_ga(v:&Value,dims:&[&str],metrics:&[&str],dual:bool)->Result<(),String>{
+    response_rows(v)?;
+    let names=if dims.is_empty()&&!dual&&v.get("dimensionHeaders").is_none(){vec![]}else{header_names(v,"dimensionHeaders")?};
+    let actual:Vec<_>=names.iter().copied().filter(|n|!dual||*n!="dateRange").collect();
+    if actual!=dims || (dual&&names.iter().filter(|n|**n=="dateRange").count()!=1) || header_names(v,"metricHeaders")?!=metrics{return Err("GA4 yanıt başlıkları istekle uyuşmuyor".into());}
+    Ok(())
+}
+pub fn validate_ad(v:&Value,dims:&[&str],metrics:&[&str])->Result<(),String>{
+    response_rows(v)?;
+    let names=header_names(v,"headers")?;
+    let expected:Vec<_>=dims.iter().chain(metrics).copied().collect();
+    if names!=expected{return Err("AdSense yanıt başlıkları istekle uyuşmuyor".into());}
+    // Required actual report date fields. No assumption about availability or finality.
+    for name in ["startDate","endDate"]{
+        let d=&v[name];
+        let y=d["year"].as_i64().and_then(|x|i32::try_from(x).ok());
+        let m=d["month"].as_u64().and_then(|x|u32::try_from(x).ok());
+        let day=d["day"].as_u64().and_then(|x|u32::try_from(x).ok());
+        if y.zip(m).zip(day).and_then(|((y,m),d)|chrono::NaiveDate::from_ymd_opt(y,m,d)).is_none(){return Err("AdSense gerçekleşen rapor tarihi eksik/geçersiz".into());}
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod audit_schema_tests{
+    use super::*;
+    #[test]fn reject_permuted_dimensions_and_metrics(){
+        let v=json!({"dimensionHeaders":[{"name":"city"},{"name":"country"}],"metricHeaders":[{"name":"sessions"}],"rows":[]});
+        assert!(parse_ga(&v,&["country","city"],false).is_err());
+        assert!(validate_ga(&v,&["country","city"],&["sessions"],false).is_err());
+        assert!(validate_ga(&v,&["city","country"],&["activeUsers"],false).is_err());
+        assert!(validate_ga(&v,&["city","country"],&["sessions"],false).is_ok());
+    }
+    #[test]fn invalid_dimension_value_is_not_empty_string(){
+        let v=json!({"rows":[{"dimensionValues":[{"value":20261201}],"metricValues":[{"value":"1"}]}]});
+        assert!(parse_ga(&v,&["date"],false).is_err());
+        assert!(parse_sc(&json!({"rows":[{"keys":[12],"clicks":1,"impressions":2,"ctr":0.5,"position":1}]}),&["country"]).is_err());
+    }
+    #[test]fn production_empty_schema_vs_valid_no_rows(){
+        assert!(validate_ad(&json!({}),&[],&["ESTIMATED_EARNINGS"]).is_err());
+        assert!(validate_ga(&json!({}),&[],&["sessions"],false).is_err());
+        let v=json!({"headers":[{"name":"ESTIMATED_EARNINGS","currencyCode":"TRY"}],"startDate":{"year":2026,"month":12,"day":1},"endDate":{"year":2026,"month":12,"day":1},"totalMatchedRows":"0"});
+        assert!(validate_ad(&v,&[],&["ESTIMATED_EARNINGS"]).is_ok());
+        assert!(parse_ad(&v,0,1).unwrap().is_empty());
+        assert!(validate_ad(&v,&[],&["CLICKS"]).is_err());
+        // Search Console can legitimately return an empty response at the end of pagination.
+        assert!(parse_sc(&json!({}),&["query"]).unwrap().is_empty());
+    }
 }

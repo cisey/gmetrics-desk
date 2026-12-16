@@ -82,11 +82,10 @@ pub fn format_cell(c:&Cell,k:Kind) -> String {
 fn col(label:&str,kind:Kind)->Column { Column{label:label.into(),kind} }
 fn val(rows:&Rows,key:&[String],i:usize)->f64 { rows.get(key).and_then(|r|r.get(i)).copied().unwrap_or(0.0) }
 fn invert(label:&str)->bool { matches!(label,"Hemen çıkma"|"Ort. sıra") }
-// Missing counts can be zero; averages and ratios cannot be inferred from absent rows.
-pub fn metric_cell(rows:&Rows,key:&[String],i:usize,kind:Kind)->Cell{
+// Only an explicit numeric observation is zero. Missing rows are unknown.
+pub fn metric_cell(rows:&Rows,key:&[String],i:usize,_kind:Kind)->Cell{
     match rows.get(key).and_then(|r|r.get(i)).copied(){
         Some(v) if v.is_finite()=>Cell::Number(v),
-        None if matches!(kind,Kind::Int|Kind::Money)=>Cell::Number(0.),
         _=>Cell::Empty,
     }
 }
@@ -216,7 +215,7 @@ mod audit_tests{
     }
     #[test]fn missing_average_is_not_zero(){
         let t=compose(&[],&[("Ort. sıra",Kind::Position),("Tıklama",Kind::Int)],&Rows::new(),Some(&Rows::from([(vec![],vec![3.,8.])])),false);
-        assert_eq!(t.rows[0][1],Cell::Empty);assert_eq!(t.rows[0][3],Cell::Empty);assert_eq!(t.rows[1][1],Cell::Text("0".into()));
+        assert_eq!(t.rows[0][1],Cell::Empty);assert_eq!(t.rows[0][3],Cell::Empty);assert_eq!(t.rows[1][1],Cell::Empty);assert_eq!(t.rows[1][3],Cell::Empty);
     }
 }
 
@@ -226,3 +225,21 @@ mod combined_missing_tests{use super::*;#[test]fn absent_daily_source_is_blank()
     let t=combined(&clean,&Rows::new(),&Rows::new());
     assert_eq!(t.rows[0][1],Cell::Number(200.));assert_eq!(t.rows[0][4],Cell::Empty);assert_eq!(t.rows[0][5],Cell::Empty);
 }}
+
+#[cfg(test)]
+mod observed_value_tests{
+    use super::*;
+    #[test]fn absent_income_and_explicit_zero_are_different(){
+        let previous=Rows::from([(vec![],vec![20.])]);
+        let absent=compose(&[],&[("Kazanç",Kind::Money)],&Rows::new(),Some(&previous),false);
+        assert_eq!(absent.rows[0],vec![Cell::Text("Kazanç".into()),Cell::Empty,Cell::Text("20,00".into()),Cell::Empty]);
+        let zero=compose(&[],&[("Kazanç",Kind::Money)],&Rows::from([(vec![],vec![0.])]),Some(&previous),false);
+        assert_eq!(zero.rows[0][1],Cell::Text("0,00".into()));
+        assert_eq!(zero.rows[0][3],Cell::Number(-100.));
+    }
+    #[test]fn absent_breakdown_not_zero(){
+        let old=Rows::from([(vec!["/a".into()],vec![20.])]);
+        let t=compose(&["Sayfa"],&[("Kazanç",Kind::Money)],&Rows::new(),Some(&old),false);
+        assert_eq!(t.rows[0],vec![Cell::Text("/a".into()),Cell::Empty,Cell::Number(20.),Cell::Empty]);
+    }
+}

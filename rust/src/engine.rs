@@ -25,11 +25,10 @@ fn metric(name:&str)->(&str,Kind){
 }
 fn dimension(name:&str)->&str{match name{"pageTitle"=>"Sayfa başlığı","pagePath"=>"Sayfa yolu","landingPage"=>"Giriş sayfası","sessionDefaultChannelGroup"=>"Kanal","sessionSource"=>"Kaynak","sessionMedium"=>"Ortam","country"|"COUNTRY_NAME"=>"Ülke","city"=>"Şehir","device"|"deviceCategory"=>"Cihaz","browser"=>"Tarayıcı","operatingSystem"=>"İşletim sistemi","newVsReturning"=>"Kullanıcı türü","date"|"DATE"=>"Tarih","hour"=>"Saat","dayOfWeekName"=>"Gün","eventName"=>"Olay","query"=>"Sorgu","page"=>"Sayfa","PLATFORM_TYPE_NAME"=>"Platform","AD_UNIT_NAME"=>"Reklam birimi","OWNED_SITE_DOMAIN_NAME"=>"Site",_=>name}}
 fn col(s:&str,k:Kind)->Column{Column{label:s.into(),kind:k}}
-fn num(r:&Rows,key:&[String],i:usize)->f64{r.get(key).and_then(|v|v.get(i)).copied().unwrap_or(0.)}
 fn split_daily_table(clean:&Rows,bot:&Rows)->Table{
     let keys:std::collections::BTreeSet<_>=clean.keys().chain(bot.keys()).cloned().collect();
     Table{cols:vec![col("Tarih",Kind::Text),col("Temiz oturum",Kind::Int),col("Temiz etkileşimli",Kind::Int),col("Şüpheli oturum",Kind::Int),col("Şüpheli etkileşimli",Kind::Int)],
-        rows:keys.into_iter().filter_map(|k|Some(vec![Cell::Text(k.first()?.clone()),Cell::Number(num(clean,&k,0)),Cell::Number(num(clean,&k,1)),Cell::Number(num(bot,&k,0)),Cell::Number(num(bot,&k,1))])).collect(),..Default::default()}
+        rows:keys.into_iter().filter_map(|k|Some(vec![Cell::Text(k.first()?.clone()),core::metric_cell(clean,&k,0,Kind::Int),core::metric_cell(clean,&k,1,Kind::Int),core::metric_cell(bot,&k,0,Kind::Int),core::metric_cell(bot,&k,1,Kind::Int)])).collect(),..Default::default()}
 }
 fn split_summary_table(r:&Report,all:&Rows,clean:&Rows,bot:&Rows,prev:Option<&Rows>)->Table{
     let mut t=Table{cols:vec![col("Metrik",Kind::Text),col("Temiz",Kind::Text),col("Şüpheli (Direct/Unassigned)",Kind::Text),col("Toplam",Kind::Text)],..Default::default()};
@@ -81,7 +80,7 @@ pub fn fetch(client:&mut impl ReportApi,s:&Selection,mut should_cancel:impl FnMu
         if should_cancel(){return false;}
         on_result(ReportResult{report:*r,result:execute(client,r,s,&mut cache)});
     }
-    true
+    !should_cancel()
 }
 #[cfg(test)]
 mod tests{use super::*;#[test]fn labels_complete(){for r in REPORTS{for d in r.dims{assert_ne!(dimension(d),*d);}for m in r.metrics{assert_ne!(metric(m).0,*m);}}}#[test]fn daily_split(){let k=vec!["2026-12-01".into()];let c=Rows::from([(k.clone(),vec![8.,3.])]);let b=Rows::from([(k,vec![2.,1.])]);assert_eq!(split_daily_table(&c,&b).rows[0][4],Cell::Number(1.));}}
@@ -130,9 +129,26 @@ mod integration{
         assert!(fetch(&mut api,&s,||false,|r|results.push(r)));
         assert_eq!(results.len(),7);assert!(api.calls.iter().all(|c|c.0==Source::Search));
     }
+    #[test]fn cancellation_on_last_report(){
+        let mut api=Fake::default();let n=std::cell::Cell::new(0);
+        assert!(!fetch(&mut api,&selection(),||n.get()>=33,|_|n.set(n.get()+1)));
+        assert_eq!(n.get(),33);
+    }
     #[test]fn cancellation_between_reports(){
         let mut api=Fake::default();let n=std::cell::Cell::new(0);
         assert!(!fetch(&mut api,&selection(),||n.get()>=3,|_|n.set(n.get()+1)));
         assert_eq!(n.get(),3);
+    }
+}
+
+#[cfg(test)]
+mod audit_regressions{
+    use super::*;
+    #[test]fn split_uses_each_distinct_metric_and_missing_side(){
+        let day=vec!["2026-12-01".into()];
+        let clean=Rows::from([(day.clone(),vec![111.,112.])]);
+        let bot=Rows::from([(day.clone(),vec![211.,212.])]);
+        assert_eq!(split_daily_table(&clean,&bot).rows[0],vec![Cell::Text(day[0].clone()),Cell::Number(111.),Cell::Number(112.),Cell::Number(211.),Cell::Number(212.)]);
+        assert_eq!(split_daily_table(&clean,&Rows::new()).rows[0][3..], [Cell::Empty,Cell::Empty]);
     }
 }

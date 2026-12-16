@@ -30,7 +30,7 @@ pub fn markdown(tables:&Tables,s:&Snapshot)->String{
     let mut out=format!("# Analytics + Search Console raporu\n\n- Analytics sitesi: {}\n- Search Console sitesi: {}\n- AdSense hesabı: {}\n- AdSense sitesi: {}\n- Analytics trafik filtresi: {}\n- Dönem: {} → {}\n",esc(&cfg.prop),esc(&cfg.site),esc(&cfg.ad),esc(&cfg.ad_site),crate::settings::MODES.get(cfg.mode).unwrap_or(&"Tümü"),s.range.0,s.range.1);
     if let Some((a,b))=s.previous{out.push_str(&format!("- Karşılaştırma dönemi: {a} → {b}\n"));}
     out.push_str(&format!("- Rapor durumu: {} / {} sonuç{}\n",tables.len(),s.expected,if s.complete{""}else{" (kısmi / durduruldu)"}));
-    out.push_str("- Not: Her tabloda en fazla ilk 200 satır var. Boş oran/ortalama/sıra hücresi, ilgili satır için veri olmadığını gösterir.\n");
+    out.push_str("- Not: Her tabloda en fazla ilk 200 satır var. Boş metrik hücresi kaynakta ölçülmüş değer bulunmadığını gösterir; gerçek sıfır ayrı gösterilir.\n");
     for note in caveats(cfg){out.push_str(&format!("- Veri kapsamı: {note}\n"));}
     for r in crate::reports::REPORTS{let name=title(r);if let Some(t)=tables.get(&name){out.push_str(&format!("\n## {name}\n\n"));match t{Ok(t)=>out.push_str(&core::markdown_table(t,200)),Err(e)=>out.push_str(&format!("Hata: {}\n",esc(e)))}}}
     out

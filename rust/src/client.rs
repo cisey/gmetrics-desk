@@ -68,14 +68,17 @@ impl GoogleClient{
     pub fn ga(&mut self,prop:&str,r:&Report,range:Range,prev:Option<Range>,mode:u8,channels:&[String])->Result<(Rows,Option<Rows>),String>{
         resource(prop,"properties/")?;
         let mut body=google::ga_body(r.dims,r.metrics,range,prev,mode,channels,r.order_dim);
-        let mut current=Rows::new();let mut previous=prev.map(|_|Rows::new());let mut offset=0usize;
+        let mut current=Rows::new();let mut previous=prev.map(|_|Rows::new());let mut offset=0usize;let mut expected_total=None;
         for _ in 0..20{
             body["offset"]=serde_json::json!(offset.to_string());
             let req=self.http.post(format!("{GA}/{prop}:runReport")).json(&body);
             let v=self.send(req)?;
+            google::validate_ga(&v,r.dims,r.metrics,prev.is_some())?;
             let parsed=google::parse_ga(&v,r.dims,prev.is_some())?;
             if parsed.0.values().chain(parsed.1.iter().flat_map(|p|p.values())).any(|v|v.len()!=r.metrics.len()){return Err("GA4 metrik sayısı uyuşmuyor".into());}
             let count=array(&v,"rows").len();let total=v["rowCount"].as_u64().or_else(||v["rowCount"].as_str()?.parse().ok()).unwrap_or((offset+count) as u64);
+            if expected_total.is_some_and(|old|old!=total){return Err("GA4 sayfalama toplamı değişti".into());}
+            expected_total=Some(total);
             if total < (offset+count) as u64{return Err("GA4 satır sayısı değişti; raporu tekrar getirin".into());}
             if parsed.0.len()+parsed.1.as_ref().map_or(0,Rows::len)!=count{return Err("GA4 yanıtında yinelenen satırlar var".into());}
             for (k,values) in parsed.0{if current.insert(k,values).is_some(){return Err("GA4 sayfalama sırasında yinelenen satır".into());}}
@@ -101,6 +104,7 @@ impl GoogleClient{
         resource(account,"accounts/")?;
         let query=google::ad_query(r.dims,r.metrics,range,site,r.order_dim);
         let v=self.get(&format!("{ADS}/{account}/reports:generate"),&query)?;
+        google::validate_ad(&v,r.dims,r.metrics)?;
         if v["totalMatchedRows"].as_u64().or_else(||v["totalMatchedRows"].as_str()?.parse().ok()).unwrap_or(0)>array(&v,"rows").len() as u64 && !r.dims.is_empty(){return Err("AdSense raporu satır sınırını aştı".into());}
         google::parse_ad(&v,r.dims.len(),r.metrics.len())
     }
