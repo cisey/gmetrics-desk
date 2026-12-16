@@ -163,7 +163,10 @@ impl Session {
         std::mem::take(&mut self.warnings)
     }
     pub fn token(&mut self, http: &Client) -> Result<&str, String> {
-        self.token_with(|config, old| refresh(http, config, old), crate::credential::store)
+        self.token_with(
+            |config, old| refresh(http, config, old),
+            crate::credential::store,
+        )
     }
     fn token_with(
         &mut self,
@@ -171,7 +174,10 @@ impl Session {
         mut store: impl FnMut(&str, &str) -> Result<(), String>,
     ) -> Result<&str, String> {
         if Instant::now() >= self.expires {
-            let old = self.refresh.as_deref().ok_or("Oturum süresi doldu. Yeniden bağlanın.")?;
+            let old = self
+                .refresh
+                .as_deref()
+                .ok_or("Oturum süresi doldu. Yeniden bağlanın.")?;
             let t = refresh_token(&self.config, old)?;
             self.access = t.access_token;
             self.expires = Instant::now()
@@ -193,7 +199,8 @@ impl Session {
                 if store(&self.config.client_id, r).is_ok() {
                     self.vault_dirty = false;
                     if self.vault_attempts > 1 {
-                        self.warnings.push("Windows oturum kaydı yeniden yazıldı.".into());
+                        self.warnings
+                            .push("Windows oturum kaydı yeniden yazıldı.".into());
                     }
                 } else {
                     self.warnings.push(if self.vault_attempts == 1 {
@@ -498,25 +505,40 @@ mod refresh_vault_regressions {
     use super::*;
     #[test]
     fn failed_vault_write_keeps_access_and_limits_retries() {
-        let config = Installed { client_id: "fixture".into(), client_secret: "fixture".into() };
-        let initial = TokenResponse { access_token: "old-access".into(), refresh_token: Some("old-refresh".into()), expires_in: Some(0), scope: Some(SCOPES.join(" ")) };
+        let config = Installed {
+            client_id: "fixture".into(),
+            client_secret: "fixture".into(),
+        };
+        let initial = TokenResponse {
+            access_token: "old-access".into(),
+            refresh_token: Some("old-refresh".into()),
+            expires_in: Some(0),
+            scope: Some(SCOPES.join(" ")),
+        };
         let mut session = Session::new(config, initial, None, SessionOrigin::WindowsVault);
         session.remember = true;
         let mut refreshes = 0;
         let mut writes = 0;
         for _ in 0..3 {
-            let access = session.token_with(
-                |_, old| {
-                    assert_eq!(old, "old-refresh");
-                    refreshes += 1;
-                    Ok(TokenResponse { access_token: "new-access".into(), refresh_token: Some("new-refresh".into()), expires_in: Some(3600), scope: Some(SCOPES[1].into()) })
-                },
-                |_, token| {
-                    assert_eq!(token, "new-refresh");
-                    writes += 1;
-                    Err("fixture vault blocked".into())
-                }
-            ).unwrap();
+            let access = session
+                .token_with(
+                    |_, old| {
+                        assert_eq!(old, "old-refresh");
+                        refreshes += 1;
+                        Ok(TokenResponse {
+                            access_token: "new-access".into(),
+                            refresh_token: Some("new-refresh".into()),
+                            expires_in: Some(3600),
+                            scope: Some(SCOPES[1].into()),
+                        })
+                    },
+                    |_, token| {
+                        assert_eq!(token, "new-refresh");
+                        writes += 1;
+                        Err("fixture vault blocked".into())
+                    },
+                )
+                .unwrap();
             assert_eq!(access, "new-access");
         }
         assert_eq!(refreshes, 1);
@@ -525,5 +547,63 @@ mod refresh_vault_regressions {
         assert!(session.require_scope(SCOPES[1]).is_ok());
         assert!(session.require_scope(SCOPES[0]).is_err());
         assert!(session.require_scope(SCOPES[2]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod vault_recovery_tests {
+    use super::*;
+
+    #[test]
+    fn second_vault_write_recovers_without_refresh_or_scope_expansion() {
+        let config = Installed {
+            client_id: "fixture".into(),
+            client_secret: "fixture".into(),
+        };
+        let initial = TokenResponse {
+            access_token: "old".into(),
+            refresh_token: Some("old-refresh".into()),
+            expires_in: Some(0),
+            scope: Some(SCOPES[1].into()),
+        };
+        let mut session = Session::new(config, initial, None, SessionOrigin::WindowsVault);
+        session.remember = true;
+        let mut refreshes = 0;
+        let mut writes = 0;
+        for _ in 0..3 {
+            let access = session
+                .token_with(
+                    |_, old| {
+                        assert_eq!(old, "old-refresh");
+                        refreshes += 1;
+                        Ok(TokenResponse {
+                            access_token: "new".into(),
+                            refresh_token: Some("rotated".into()),
+                            expires_in: Some(3600),
+                            scope: None,
+                        })
+                    },
+                    |_, token| {
+                        assert_eq!(token, "rotated");
+                        writes += 1;
+                        if writes == 1 {
+                            Err("temporary vault error".into())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )
+                .unwrap();
+            assert_eq!(access, "new");
+        }
+        assert_eq!(refreshes, 1);
+        assert_eq!(writes, 2);
+        assert!(!session.vault_dirty);
+        assert!(session.scope_allowed(SCOPES[1]));
+        assert!(!session.scope_allowed(SCOPES[0]));
+        assert!(!session.scope_allowed(SCOPES[2]));
+        let warnings = session.take_warnings();
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[1].contains("yeniden yazıldı"));
     }
 }

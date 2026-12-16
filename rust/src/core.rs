@@ -457,7 +457,7 @@ pub fn markdown_escape(s: &str) -> String {
     for c in s.chars() {
         match c {
             '\r' | '\n' | '\t' => out.push(' '),
-            '|' => out.push('/'),
+            '|' => out.push_str("&#124;"),
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
@@ -769,6 +769,7 @@ mod export_safety_tests {
         assert!(s.contains("\\[link\\]"));
         assert!(s.contains("\\!"));
         assert!(!s.contains('|'));
+        assert!(s.contains("&#124;"));
     }
     #[test]
     fn sort_preserves_row_metadata_and_export_order() {

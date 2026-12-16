@@ -38,3 +38,5 @@ Referanslar: ilk denetim 8e4d9fb, ikinci denetim 3ecd402 (Dot), Python main 39d5
 
 ## Üçüncü denetim sonucu ve takip
 9 özgül kod kusuru kapandı: 01,10,14,16,18,19,20,21,22. 13 kısmi, yeni 23/24 açık. GMD-23 kasa yazımı ve geçerli access, GMD-24 SC toplama kapsamı için üretim düzeltmesi ve yeni testler gönderildi; yeni CI bekleniyor. Dot'un iki yeni karşılaştırma mutasyonu CI kapsamına eklendi. Fiziksel Windows/Google/Excel kabulü zorunlu ve main korunur.
+
+1b966ea Windows 76/76, Python 12/12, dört mutasyon ve Clippy başarılı; strict fmt başarısız. GMD-23/24 için ek regresyonlar, GMD-09/15 için çıktı bütünlüğü ve rezerv adları; yeni commit CI bekliyor. Üçüncü denetimin dokuz kapanış kararı korunuyor, yeni teknik düzeltmeler bağımsız kapanış sayılmadı.

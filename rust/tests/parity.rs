@@ -186,7 +186,8 @@ fn exports_partial_and_no_overwrite() {
     ]);
     let md = export::markdown(&tables, &snapshot);
     assert!(md.contains("kısmi / durduruldu"));
-    assert!(md.contains("/p-0/x"));
+    assert!(md.contains("/p-0&#124;x"));
+    assert!(!md.contains("/p-0/x"));
     assert!(md.contains("Toplam 250 satır"));
     assert!(!md.contains("/p-249/x"));
     assert!(md.contains("fixture error"));

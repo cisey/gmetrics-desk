@@ -266,7 +266,8 @@ impl Desk {
                         failures
                     );
                     if !warnings.is_empty() {
-                        self.status.push_str(&format!(" · {}", warnings.join(" · ")));
+                        self.status
+                            .push_str(&format!(" · {}", warnings.join(" · ")));
                     }
                 }
                 Ok(Event::Failed(e)) => {

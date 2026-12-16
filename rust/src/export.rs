@@ -43,7 +43,15 @@ fn safe(s: &str) -> String {
         out = "rapor".into();
     }
     // Windows reserved device names cannot be used even with an extension.
-    let stem = out.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let stem = out
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ')
+        .to_ascii_uppercase()
+        .replace('¹', "1")
+        .replace('²', "2")
+        .replace('³', "3");
     if [
         "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
         "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
@@ -90,7 +98,7 @@ pub fn markdown(tables: &Tables, s: &Snapshot) -> String {
             " (kısmi / durduruldu)"
         }
     ));
-    out.push_str("- Not: Her tabloda en fazla ilk 200 satır var. Boş metrik hücresi kaynakta ölçülmüş değer bulunmadığını gösterir; gerçek sıfır ayrı gösterilir.\n");
+    out.push_str("- Not: Her tabloda en fazla ilk 200 satır var. Boş hücre ölçüm yokluğu, yetki kısıtı veya karşılaştırma/kapsam engeli anlamına gelebilir; nedenler tablo notlarında belirtilir. Gerçek sıfır ayrı gösterilir.\n");
     out.push_str(&format!(
         "- Dışlanan kanal listesi: {}\n",
         esc(&crate::settings::effective_channels(&cfg.excluded_channels).join(", "))
@@ -201,6 +209,11 @@ mod tests {
     fn names() {
         assert_eq!(safe("CON"), "_CON");
         assert_eq!(safe("a/b:c"), "a_b_c");
+        assert_eq!(safe("COM¹.txt"), "_COM¹.txt");
+        assert_eq!(safe("lpt².csv"), "_lpt².csv");
+        assert_eq!(safe("COM³"), "_COM³");
+        assert_eq!(safe("NUL .txt"), "_NUL .txt");
+        assert_eq!(safe("COM10"), "COM10");
     }
 }
 

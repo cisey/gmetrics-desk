@@ -271,22 +271,47 @@ mod third_audit_period_tests {
     use super::*;
     #[test]
     fn reject_partial_previous_period() {
-        let current = Metadata { zone: Some("Europe/Istanbul".into()), ..Default::default() };
-        let previous = Metadata { partial: true, ..current.clone() };
+        let current = Metadata {
+            zone: Some("Europe/Istanbul".into()),
+            ..Default::default()
+        };
+        let previous = Metadata {
+            partial: true,
+            ..current.clone()
+        };
         assert!(comparable_periods(Some(&current), Some(&current)));
-        assert!(!comparable_periods(Some(&current), Some(&previous)), "partial previous period must reject comparison");
+        assert!(
+            !comparable_periods(Some(&current), Some(&previous)),
+            "partial previous period must reject comparison"
+        );
     }
     #[test]
     fn reject_different_period_zones() {
-        let current = Metadata { zone: Some("Europe/Istanbul".into()), ..Default::default() };
-        let previous = Metadata { zone: Some("America/Los_Angeles".into()), ..current.clone() };
+        let current = Metadata {
+            zone: Some("Europe/Istanbul".into()),
+            ..Default::default()
+        };
+        let previous = Metadata {
+            zone: Some("America/Los_Angeles".into()),
+            ..current.clone()
+        };
         assert!(comparable_periods(Some(&current), Some(&current)));
-        assert!(!comparable_periods(Some(&current), Some(&previous)), "different period zones must reject comparison");
+        assert!(
+            !comparable_periods(Some(&current), Some(&previous)),
+            "different period zones must reject comparison"
+        );
     }
     #[test]
     fn reject_different_search_aggregation() {
-        let current = Metadata { zone: Some("America/Los_Angeles".into()), sc_aggregation: Some("byProperty".into()), ..Default::default() };
-        let previous = Metadata { sc_aggregation: Some("byPage".into()), ..current.clone() };
+        let current = Metadata {
+            zone: Some("America/Los_Angeles".into()),
+            sc_aggregation: Some("byProperty".into()),
+            ..Default::default()
+        };
+        let previous = Metadata {
+            sc_aggregation: Some("byPage".into()),
+            ..current.clone()
+        };
         assert!(comparable_periods(Some(&current), Some(&current)));
         assert!(!comparable_periods(Some(&current), Some(&previous)));
     }

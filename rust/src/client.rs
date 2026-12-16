@@ -43,10 +43,37 @@ struct ScBatch {
     unknown_aggregation: bool,
 }
 impl ScBatch {
-    fn observe_aggregation(&mut self, v: &Value, nonempty: bool, page: usize) -> Result<(), String> {
+    fn accept_page(
+        &mut self,
+        v: &Value,
+        dims: &[&str],
+        range: Range,
+        page: usize,
+    ) -> Result<(), String> {
+        let rows = google::parse_sc(v, dims)?;
+        google::validate_date_rows(&rows, dims, range)?;
+        self.observe_aggregation(v, !rows.is_empty(), page)?;
+        if dims.contains(&"page") && self.aggregation.as_deref() == Some("byProperty") {
+            return Err("Search Console sayfa kırılımında mülk bazlı toplama bildirildi".into());
+        }
+        if rows.keys().any(|key| self.rows.contains_key(key)) {
+            return Err("Search Console sayfalama sırasında yinelenen satır".into());
+        }
+        self.rows.extend(rows);
+        Ok(())
+    }
+    fn observe_aggregation(
+        &mut self,
+        v: &Value,
+        nonempty: bool,
+        page: usize,
+    ) -> Result<(), String> {
         match v.get("responseAggregationType") {
             Some(value) => {
-                let kind = value.as_str().filter(|s| matches!(*s, "byPage" | "byProperty")).ok_or("Search Console toplama türü geçersiz veya desteklenmiyor")?;
+                let kind = value
+                    .as_str()
+                    .filter(|s| matches!(*s, "byPage" | "byProperty"))
+                    .ok_or("Search Console toplama türü geçersiz veya desteklenmiyor")?;
                 if self.aggregation.as_deref().is_some_and(|old| old != kind) {
                     return Err("Search Console sayfaları arasında toplama türü değişti".into());
                 }
@@ -482,22 +509,16 @@ impl GoogleClient {
     fn sc_rows(&mut self, site: &str, dims: &[&str], range: Range) -> Result<ScBatch, String> {
         let mut body = google::sc_body(dims, range);
         let url = sc_url(site)?;
-        let mut out = ScBatch { rows: Rows::new(), aggregation: None, unknown_aggregation: false };
+        let mut out = ScBatch {
+            rows: Rows::new(),
+            aggregation: None,
+            unknown_aggregation: false,
+        };
         for page in 0..20 {
             body["startRow"] = serde_json::json!(page * 5000);
             let req = self.http.post(url.clone()).json(&body);
             let v = self.send(req, google::SCOPES[1])?;
-            let rows = google::parse_sc(&v, dims)?;
-            google::validate_date_rows(&rows, dims, range)?;
-            out.observe_aggregation(&v, !rows.is_empty(), page)?;
-            if dims.contains(&"page") && out.aggregation.as_deref() == Some("byProperty") {
-                return Err("Search Console sayfa kırılımında mülk bazlı toplama bildirildi".into());
-            }
-            for (k, values) in rows {
-                if out.rows.insert(k, values).is_some() {
-                    return Err("Search Console sayfalama sırasında yinelenen satır".into());
-                }
-            }
+            out.accept_page(&v, dims, range, page)?;
             if array(&v, "rows").len() < 5000 {
                 return Ok(out);
             }
@@ -512,7 +533,10 @@ impl GoogleClient {
         }
         let days = self.sc_days.get(&key).expect("cached date probe");
         let mut meta = google::sc_coverage(days.as_ref().ok().map(|b| &b.rows), range);
-        let day_scope = days.as_ref().ok().map(|b| (b.aggregation.clone(), b.unknown_aggregation));
+        let day_scope = days
+            .as_ref()
+            .ok()
+            .map(|b| (b.aggregation.clone(), b.unknown_aggregation));
         let batch = if r.dims == ["date"] {
             days.clone()?
         } else {
@@ -522,10 +546,14 @@ impl GoogleClient {
         meta.notes.push(format!("Search Console rapor toplama türü: {grouping}; ayrıntı satırları tüm sorgu toplamı değildir."));
         if batch.unknown_aggregation || batch.aggregation.is_none() {
             meta.partial = true;
-            meta.notes.push("Search Console toplama türü eksik; dönem karşılaştırması yapılmaz.".into());
+            meta.notes
+                .push("Search Console toplama türü eksik; dönem karşılaştırması yapılmaz.".into());
         }
         if let Some((scope, unknown)) = day_scope {
-            meta.notes.push(format!("Gün kapsamı kontrolünün toplama türü: {}.", scope.as_deref().unwrap_or("bilinmiyor")));
+            meta.notes.push(format!(
+                "Gün kapsamı kontrolünün toplama türü: {}.",
+                scope.as_deref().unwrap_or("bilinmiyor")
+            ));
             if unknown || scope.is_none() {
                 meta.partial = true;
             }
@@ -764,15 +792,66 @@ mod sc_aggregation_regressions {
     use serde_json::json;
     #[test]
     fn stable_empty_unknown_and_changed_aggregation() {
-        let mut batch = ScBatch { rows: Rows::new(), aggregation: None, unknown_aggregation: false };
-        batch.observe_aggregation(&json!({"responseAggregationType":"byProperty"}), true, 0).unwrap();
-        batch.observe_aggregation(&json!({"responseAggregationType":"byProperty"}), true, 1).unwrap();
+        let mut batch = ScBatch {
+            rows: Rows::new(),
+            aggregation: None,
+            unknown_aggregation: false,
+        };
+        batch
+            .observe_aggregation(&json!({"responseAggregationType":"byProperty"}), true, 0)
+            .unwrap();
+        batch
+            .observe_aggregation(&json!({"responseAggregationType":"byProperty"}), true, 1)
+            .unwrap();
         batch.observe_aggregation(&json!({}), false, 2).unwrap();
         assert_eq!(batch.aggregation.as_deref(), Some("byProperty"));
         assert!(!batch.unknown_aggregation);
-        assert!(batch.observe_aggregation(&json!({"responseAggregationType":"byPage"}), true, 3).is_err());
-        assert!(batch.observe_aggregation(&json!({"responseAggregationType":12}), true, 3).is_err());
+        assert!(batch
+            .observe_aggregation(&json!({"responseAggregationType":"byPage"}), true, 3)
+            .is_err());
+        assert!(batch
+            .observe_aggregation(&json!({"responseAggregationType":12}), true, 3)
+            .is_err());
         batch.observe_aggregation(&json!({}), true, 3).unwrap();
         assert!(batch.unknown_aggregation);
+    }
+}
+
+#[cfg(test)]
+mod sc_page_ingestion_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn production_page_ingestion_rejects_changed_scope_and_duplicates() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let range = (date, date);
+        let mut batch = ScBatch {
+            rows: Rows::new(),
+            aggregation: None,
+            unknown_aggregation: false,
+        };
+        let page = |key: &str, aggregation: &str| {
+            json!({
+                "responseAggregationType": aggregation,
+                "rows": [{"keys":[key],"clicks":2,"impressions":10,"ctr":0.2,"position":3}]
+            })
+        };
+        batch
+            .accept_page(&page("/first", "byPage"), &["page"], range, 0)
+            .unwrap();
+        assert!(batch
+            .accept_page(&page("/second", "byProperty"), &["page"], range, 1)
+            .is_err());
+        assert!(batch
+            .accept_page(&page("/first", "byPage"), &["page"], range, 1)
+            .is_err());
+        assert_eq!(batch.rows.len(), 1);
+        batch
+            .accept_page(&page("/second", "byPage"), &["page"], range, 1)
+            .unwrap();
+        batch.accept_page(&json!({}), &["page"], range, 2).unwrap();
+        assert_eq!(batch.rows.len(), 2);
+        assert!(!batch.unknown_aggregation);
     }
 }
