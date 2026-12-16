@@ -1,0 +1,24 @@
+name: Rust migration checks
+on:
+  push:
+    branches: [rust-migration]
+    paths: ['rust/**', '.github/workflows/rust-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --all-targets
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gmetrics-desk-rust-preview-windows
+          path: rust/target/release/gmetrics-desk.exe
+          if-no-files-found: error

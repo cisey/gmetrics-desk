@@ -1,0 +1,182 @@
+use chrono::{Days, Datelike, NaiveDate};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+
+pub type Rows = BTreeMap<Vec<String>, Vec<f64>>;
+pub type Range = (NaiveDate, NaiveDate);
+pub const RANGES: &[&str] = &["Bugün","Dün","Son 2 gün","Son 7 gün","Son 30 gün","Bu ay","Geçen ay","Son 3 ay","Son 6 ay","Son 1 yıl","Özel aralık"];
+
+pub fn resolve_range(label: &str, start: &str, end: &str, today: NaiveDate) -> Result<Range,String> {
+    let back = |d: NaiveDate, n| d.checked_sub_days(Days::new(n)).ok_or_else(|| "Tarih sınır dışında".to_owned());
+    let yesterday = back(today, 1)?;
+    let first = today.with_day(1).ok_or("Geçersiz tarih")?;
+    let range = match label {
+        "Bugün" => (today,today),
+        "Dün" => (yesterday,yesterday),
+        "Bu ay" => (first,today),
+        "Geçen ay" => { let e = back(first,1)?; (e.with_day(1).ok_or("Geçersiz tarih")?,e) },
+        "Son 2 gün"|"Son 7 gün"|"Son 30 gün"|"Son 3 ay"|"Son 6 ay"|"Son 1 yıl" => {
+            let n = match label {"Son 2 gün"=>2,"Son 7 gün"=>7,"Son 30 gün"=>30,"Son 3 ay"=>90,"Son 6 ay"=>180,_=>365};
+            (back(yesterday,n-1)?,yesterday)
+        },
+        "Özel aralık" => {
+            let parse = |s: &str| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").map_err(|_| "Tarih YYYY-AA-GG biçiminde olmalı".to_owned());
+            (parse(start)?,parse(end)?)
+        },
+        _ => return Err("Bilinmeyen tarih aralığı".into()),
+    };
+    if range.0 > range.1 { return Err("Başlangıç tarihi bitişten sonra olamaz.".into()); }
+    Ok(range)
+}
+pub fn previous((s,e): Range) -> Option<Range> {
+    if s > e { return None; }
+    let pe = s.pred_opt()?;
+    Some((pe.checked_sub_days(Days::new((e-s).num_days() as u64))?, pe))
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Kind { Text, Int, Float, Money, Percent, Position, Duration, Delta }
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cell { Text(String), Number(f64), Empty, New }
+#[derive(Clone, Debug)]
+pub struct Column { pub label: String, pub kind: Kind }
+#[derive(Clone, Debug, Default)]
+pub struct Table { pub cols: Vec<Column>, pub rows: Vec<Vec<Cell>>, pub invert_delta: bool, pub row_invert: Vec<bool> }
+pub fn delta(c: f64,p: f64) -> Cell {
+    if !c.is_finite() || !p.is_finite() { return Cell::Empty; }
+    if p == 0.0 { if c == 0.0 { Cell::Empty } else { Cell::New } }
+    else { Cell::Number((c-p)/p.abs()*100.0) }
+}
+pub fn number(v:f64, decimals:usize, group:bool) -> String {
+    if !v.is_finite() { return String::new(); }
+    let s = format!("{v:.decimals$}");
+    let (whole, frac) = s.split_once('.').unwrap_or((&s,""));
+    let mut out = String::new();
+    let digits = whole.trim_start_matches('-');
+    if whole.starts_with('-') { out.push('-'); }
+    for (i,c) in digits.chars().enumerate() {
+        if group && i>0 && (digits.len()-i)%3==0 { out.push('.'); }
+        out.push(c);
+    }
+    if !frac.is_empty() { out.push(','); out.push_str(frac); }
+    out
+}
+pub fn format_cell(c:&Cell,k:Kind) -> String {
+    match c {
+        Cell::Text(s)=>s.clone(), Cell::Empty=>String::new(), Cell::New=>"yeni".into(),
+        Cell::Number(v) if !v.is_finite()=>String::new(),
+        Cell::Number(v)=>match k {
+            Kind::Int=>number(*v,0,true),
+            Kind::Float|Kind::Money=>number(*v,2,true),
+            Kind::Percent=>format!("%{}",number(*v*100.0,1,false)),
+            Kind::Position=>number(*v,1,false),
+            Kind::Delta=>format!("{}{}%",if *v>=0.0 {"+"}else{""},number(*v,1,false)),
+            Kind::Duration=>{let sec=v.round().max(0.0) as u64;
+                if sec>=3600 {format!("{}sa {}dk",sec/3600,(sec%3600)/60)}
+                else if sec>=60 {format!("{}dk {:02}sn",sec/60,sec%60)}
+                else {format!("{sec}sn")}},
+            Kind::Text=>v.to_string(),
+        }
+    }
+}
+fn col(label:&str,kind:Kind)->Column { Column{label:label.into(),kind} }
+fn val(rows:&Rows,key:&[String],i:usize)->f64 { rows.get(key).and_then(|r|r.get(i)).copied().unwrap_or(0.0) }
+fn invert(label:&str)->bool { matches!(label,"Hemen çıkma"|"Ort. sıra") }
+pub fn compose(labels:&[&str], specs:&[(&str,Kind)], current:&Rows, prev:Option<&Rows>, order_dim:bool)->Table {
+    let mut t=Table::default();
+    if specs.is_empty() {return t;}
+    if labels.is_empty() {
+        t.cols=vec![col("Metrik",Kind::Text),col("Bu dönem",Kind::Text)];
+        if prev.is_some() {t.cols.extend([col("Önceki dönem",Kind::Text),col("Değişim",Kind::Delta)]);}
+        for (i,(label,kind)) in specs.iter().enumerate() {
+            let c=val(current,&[],i);
+            let mut row=vec![Cell::Text(label.to_string()),Cell::Text(format_cell(&Cell::Number(c),*kind))];
+            if let Some(p)=prev {let p=val(p,&[],i); row.extend([Cell::Text(format_cell(&Cell::Number(p),*kind)),delta(c,p)]);}
+            t.rows.push(row); t.row_invert.push(invert(label));
+        }
+        return t;
+    }
+    t.cols.extend(labels.iter().map(|l|col(l,Kind::Text)));
+    t.cols.extend(specs.iter().map(|(l,k)|col(l,*k)));
+    if prev.is_some() {
+        t.cols.extend([col(&format!("Önceki {}",specs[0].0),specs[0].1),col(&format!("Değişim {}",specs[0].0),Kind::Delta)]);
+    }
+    let mut keys:BTreeSet<Vec<String>>=current.keys().cloned().collect();
+    if let Some(p)=prev {keys.extend(p.keys().cloned());}
+    let mut keys:Vec<_>=keys.into_iter().collect();
+    if !order_dim {
+        keys.sort_by(|a,b| val(current,b,0).total_cmp(&val(current,a,0)).then_with(||prev.map(|p|val(p,b,0).total_cmp(&val(p,a,0))).unwrap_or(std::cmp::Ordering::Equal)).then_with(||a.cmp(b)));
+    }
+    for key in keys {
+        let mut row:Vec<_>=key.iter().cloned().map(Cell::Text).collect();
+        row.extend((0..specs.len()).map(|i|Cell::Number(val(current,&key,i))));
+        if let Some(p)=prev {let p=val(p,&key,0);row.extend([Cell::Number(p),delta(val(current,&key,0),p)]);}
+        t.rows.push(row);
+    }
+    t.invert_delta=invert(specs[0].0);
+    t
+}
+pub fn combined(clean:&Rows,suspicious:&Rows,ad:&Rows)->Table {
+    let keys:BTreeSet<_>=clean.keys().chain(suspicious.keys()).chain(ad.keys()).cloned().collect();
+    let cols=vec![col("Tarih",Kind::Text),col("Temiz oturum (GA)",Kind::Int),col("Şüpheli oturum (GA)",Kind::Int),col("Sayfa görüntüleme (AdSense)",Kind::Int),col("Kazanç (AdSense)",Kind::Money),col("1000 temiz oturum başına kazanç",Kind::Money)];
+    let rows=keys.into_iter().filter_map(|key| {
+        let date=key.first()?.clone(); let c=val(clean,&key,0); let b=val(suspicious,&key,0); let earn=val(ad,&key,0);let views=val(ad,&key,1);
+        Some(vec![Cell::Text(date),Cell::Number(c),Cell::Number(b),Cell::Number(views),Cell::Number(earn),if c==0.0{Cell::Empty}else{Cell::Number(earn/c*1000.0)}])
+    }).collect();
+    Table{cols,rows,..Default::default()}
+}
+fn norm(s:&str)->String {s.chars().map(|c|match c{'ç'|'Ç'=>'c','ğ'|'Ğ'=>'g','ı'|'İ'=>'i','ö'|'Ö'=>'o','ş'|'Ş'=>'s','ü'|'Ü'=>'u',_=>c.to_ascii_lowercase()}).collect()}
+pub fn match_site<'a>(property:&str, candidates:&'a [String])->Option<&'a str>{
+    if property.is_empty() || property=="(Yok)"{return None;}
+    let base=norm(property.split(" (").next().unwrap_or(""));
+    let raw:Vec<&str>=base.split(|c:char|!c.is_ascii_alphanumeric()).filter(|s|s.len()>=3).collect();
+    let noise=["ga4","ga","analytics","universal","property","rehberi","guide","web","site","blog","com","org","net","tr"];
+    let tokens:Vec<_>=raw.iter().copied().filter(|s|!noise.contains(s)).collect();
+    let tokens=if tokens.is_empty(){raw}else{tokens};
+    if tokens.is_empty(){return None;}
+    let joined=tokens.concat();
+    let normalized:Vec<_>=candidates.iter().map(|c|{
+        let n=norm(c);let mut s=n.trim();
+        for prefix in ["sc-domain:","https://","http://"]{if let Some(rest)=s.strip_prefix(prefix){s=rest;}}
+        if let Some(rest)=s.strip_prefix("www."){s=rest;}
+        (c,s.chars().filter(|c|c.is_ascii_alphanumeric()).collect::<String>())
+    }).collect();
+    if let Some((c,_))=normalized.iter().filter(|(_,s)|s.contains(&joined)).min_by_key(|(c,_)|c.len()){return Some(c.as_str());}
+    let mut best=None;let mut score=(0,0);
+    for (c,n) in &normalized {let hits:Vec<_>=tokens.iter().filter(|t|n.contains(**t)).collect();let s=(hits.len(),hits.iter().map(|t|t.len()).sum());if s>score{score=s;best=Some(c.as_str());}}
+    best
+}
+fn csv_text(s:&str)->String {
+    // Prevent spreadsheet formula execution from untrusted dimensions.
+    if s.trim_start_matches(|c:char|c.is_whitespace()||c=='\u{feff}').starts_with(['=','+','-','@']) || s.starts_with(['\t','\r','\n']) {format!("'{s}")} else {s.into()}
+}
+pub fn write_csv<W:Write>(mut out:W,t:&Table)->Result<(),Box<dyn std::error::Error>> {
+    out.write_all(&[0xef,0xbb,0xbf])?;
+    let mut w=csv::WriterBuilder::new().delimiter(b';').terminator(csv::Terminator::CRLF).from_writer(out);
+    w.write_record(t.cols.iter().map(|c|csv_text(&c.label)))?;
+    for row in &t.rows {w.write_record(t.cols.iter().zip(row).map(|(col,c)|match c{
+        Cell::Text(s)=>csv_text(s),Cell::Number(v) if col.kind==Kind::Int=>number(*v,0,false),
+        Cell::Number(v) if col.kind!=Kind::Delta=>number(*v,4,false),
+        _=>format_cell(c,col.kind)
+    }))?;}
+    w.flush()?;Ok(())
+}
+pub fn markdown_table(t:&Table, limit:usize)->String{
+    fn esc(s:&str)->String{s.replace('|',"/").replace(['\r','\n']," ")}
+    let mut out=format!("| {} |\n|{}|\n",t.cols.iter().map(|c|esc(&c.label)).collect::<Vec<_>>().join(" | "),vec!["---";t.cols.len()].join("|"));
+    for row in t.rows.iter().take(limit) {
+        out.push_str(&format!("| {} |\n",t.cols.iter().zip(row).map(|(c,v)|esc(&format_cell(v,c.kind))).collect::<Vec<_>>().join(" | ")));
+    }
+    if t.rows.len()>limit{out.push_str(&format!("\n(Toplam {} satır, ilk {limit} gösterildi)\n",t.rows.len()));}
+    out
+}
+#[cfg(test)]
+mod tests {
+ use super::*;
+ fn d(s:&str)->NaiveDate{NaiveDate::parse_from_str(s,"%Y-%m-%d").unwrap()}
+ #[test] fn date_presets(){let t=d("2024-03-01");assert_eq!(resolve_range("Geçen ay","","",t).unwrap(),(d("2024-02-01"),d("2024-02-29")));let r=resolve_range("Son 7 gün","","",t).unwrap();assert_eq!(r,(d("2024-02-23"),d("2024-02-29")));assert_eq!(previous(r).unwrap(),(d("2024-02-16"),d("2024-02-22")));assert!(resolve_range("Özel aralık","2024-03-02","2024-03-01",t).is_err());}
+ #[test] fn formatting(){assert_eq!(number(1234.5,2,true),"1.234,50");assert_eq!(delta(1.,0.),Cell::New);assert_eq!(delta(0.,0.),Cell::Empty);assert_eq!(delta(15.,10.),Cell::Number(50.));}
+ #[test] fn matching(){let s=vec!["https://example.org/".into(),"sc-domain:gezirehberi.com".into()];assert_eq!(match_site("Gezi Rehberi GA4 (123)",&s),Some("sc-domain:gezirehberi.com"));}
+ #[test] fn combine(){let k=vec!["2024-01-01".into()];let c=Rows::from([(k.clone(),vec![200.])]);let a=Rows::from([(k,vec![5.,80.])]);assert_eq!(combined(&c,&Rows::new(),&a).rows[0][5],Cell::Number(25.));}
+ #[test] fn safe_csv(){let t=Table{cols:vec![col("Sayfa",Kind::Text)],rows:vec![vec![Cell::Text("=1+1".into())]],..Default::default()};let mut bytes=vec![];write_csv(&mut bytes,&t).unwrap();assert!(bytes.starts_with(&[0xef,0xbb,0xbf]));assert!(String::from_utf8(bytes).unwrap().contains("'=1+1"));}
+}

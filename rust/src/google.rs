@@ -1,0 +1,95 @@
+//! Pure Google REST request/response transformations. Networking and OAuth are separate.
+use crate::core::{Range, Rows};
+use chrono::Datelike;
+use serde_json::{json, Value};
+
+pub const SCOPES:[&str;3]=["https://www.googleapis.com/auth/analytics.readonly","https://www.googleapis.com/auth/webmasters.readonly","https://www.googleapis.com/auth/adsense.readonly"];
+pub fn mode_filter(mode:u8, channels:&[String])->Option<Value>{
+    let default=vec!["Direct".to_owned(),"Unassigned".to_owned()];
+    let channels=if channels.is_empty(){&default[..]}else{channels};
+    let filter=json!({"filter":{"fieldName":"sessionDefaultChannelGroup","inListFilter":{"values":channels}}});
+    match mode {1=>Some(json!({"notExpression":filter})),2=>Some(filter),_=>None}
+}
+pub fn ga_body(dims:&[&str],mets:&[&str],rng:Range,prev:Option<Range>,mode:u8,channels:&[String],order_dim:bool)->Value {
+    let mut ranges=vec![json!({"startDate":rng.0.to_string(),"endDate":rng.1.to_string(),"name":"cur"})];
+    if let Some(p)=prev {ranges.push(json!({"startDate":p.0.to_string(),"endDate":p.1.to_string(),"name":"prev"}));}
+    let mut v=json!({"dateRanges":ranges,"dimensions":dims.iter().map(|d|json!({"name":d})).collect::<Vec<_>>(),"metrics":mets.iter().map(|m|json!({"name":m})).collect::<Vec<_>>(),"limit":if prev.is_some(){10000}else{5000}});
+    if let Some(f)=mode_filter(mode,channels){v["dimensionFilter"]=f;}
+    if let Some(dim)=dims.first(){if order_dim{v["orderBys"]=json!([{"dimension":{"dimensionName":dim}}]);}else if let Some(m)=mets.first(){v["orderBys"]=json!([{"metric":{"metricName":m},"desc":true}]);}}
+    v
+}
+fn list(v:&Value)->&[Value]{v.as_array().map(Vec::as_slice).unwrap_or(&[])}
+fn num(v:&Value)->Result<f64,String>{
+    let parsed=v.as_f64().or_else(||v.as_str()?.parse().ok()).filter(|x|x.is_finite());
+    parsed.ok_or_else(||"API sayısal değeri geçersiz".into())
+}
+fn fix_date(s:&str)->String{
+    if s.len()==8 && s.bytes().all(|c|c.is_ascii_digit()){format!("{}-{}-{}",&s[..4],&s[4..6],&s[6..])}else{s.into()}
+}
+pub fn parse_ga(v:&Value,dims:&[&str],dual:bool)->Result<(Rows,Option<Rows>),String>{
+    let idx=list(&v["dimensionHeaders"]).iter().position(|h|h["name"]=="dateRange").unwrap_or(dims.len());
+    let mut cur=Rows::new();let mut prev=Rows::new();
+    for row in list(&v["rows"]){
+        let raw:Vec<_>=list(&row["dimensionValues"]).iter().map(|v|v["value"].as_str().unwrap_or("")).collect();
+        let range=if dual{raw.get(idx).copied().ok_or("GA4 dateRange eksik")?}else{"cur"};
+        let parts:Vec<_>=raw.iter().enumerate().filter(|(i,_)|!dual||*i!=idx).map(|(_,x)|*x).collect();
+        if parts.len()!=dims.len(){return Err("GA4 boyut sayısı uyuşmuyor".into());}
+        let key=dims.iter().zip(parts).map(|(d,x)|if *d=="date"{fix_date(x)}else{x.into()}).collect();
+        let metrics=list(&row["metricValues"]).iter().map(|v|num(&v["value"])).collect::<Result<Vec<_>,_>>()?;
+        match range{"cur"|"date_range_0"=>{cur.insert(key,metrics);},"prev"|"date_range_1" if dual=>{prev.insert(key,metrics);},_=>return Err("Bilinmeyen GA4 dönem adı".into())}
+    }
+    Ok((cur,dual.then_some(prev)))
+}
+pub fn sc_body(dims:&[&str],rng:Range)->Value{
+    let mut v=json!({"startDate":rng.0.to_string(),"endDate":rng.1.to_string(),"rowLimit":5000});
+    if !dims.is_empty(){v["dimensions"]=json!(dims);} v
+}
+pub fn parse_sc(v:&Value,dims:&[&str])->Result<Rows,String>{
+    let mut out=Rows::new();
+    for r in list(&v["rows"]){
+        let keys=list(&r["keys"]);
+        if keys.len()!=dims.len(){return Err("SC boyut sayısı uyuşmuyor".into());}
+        let key=dims.iter().zip(keys).map(|(d,k)|{let s=k.as_str().unwrap_or("");if *d=="country"{s.to_uppercase()}else{s.into()}}).collect();
+        let metrics=["clicks","impressions","ctr","position"].iter().map(|m|num(&r[*m])).collect::<Result<Vec<_>,_>>()?;
+        out.insert(key,metrics);
+    }
+    Ok(out)
+}
+pub fn ad_query(dims:&[&str],mets:&[&str],rng:Range,site:Option<&str>,order_dim:bool)->Vec<(String,String)>{
+    let mut out=vec![("dateRange".into(),"CUSTOM".into()),("reportingTimeZone".into(),"ACCOUNT_TIME_ZONE".into())];
+    for (prefix,date) in [("startDate",rng.0),("endDate",rng.1)] {
+        out.extend([(format!("{prefix}.year"),date.year().to_string()),(format!("{prefix}.month"),date.month().to_string()),(format!("{prefix}.day"),date.day().to_string())]);
+    }
+    out.extend(mets.iter().map(|m|("metrics".into(),m.to_string())));
+    out.extend(dims.iter().map(|m|("dimensions".into(),m.to_string())));
+    if let Some(d)=dims.first(){out.push(("orderBy".into(),if order_dim{format!("+{d}")}else{"-ESTIMATED_EARNINGS".into()}));}
+    if let Some(s)=site.filter(|s|!s.is_empty()&&*s!="(Tüm hesap)"){out.push(("filters".into(),format!("OWNED_SITE_DOMAIN_NAME=={s}")));}
+    out
+}
+pub fn parse_ad(v:&Value,nd:usize,nm:usize)->Result<Rows,String>{
+    let mut out=Rows::new();
+    if nd==0{
+        let totals=list(&v["totals"]["cells"]);
+        let cells=if totals.is_empty(){list(&v["rows"]).first().map(|r|list(&r["cells"])).unwrap_or(&[])}else{totals};
+        if !cells.is_empty(){
+            if cells.len()<nm{return Err("AdSense metrik sayısı yetersiz".into());}
+            out.insert(vec![],cells[cells.len()-nm..].iter().map(|c|num(&c["value"])).collect::<Result<Vec<_>,_>>()?);
+        }
+    }else{
+        for r in list(&v["rows"]){
+            let cells=list(&r["cells"]);
+            if cells.len()!=nd+nm{return Err("AdSense sütun sayısı uyuşmuyor".into());}
+            let key=cells[..nd].iter().map(|c|c["value"].as_str().unwrap_or("").to_owned()).collect();
+            out.insert(key,cells[nd..].iter().map(|c|num(&c["value"])).collect::<Result<Vec<_>,_>>()?);
+        }
+    }
+    Ok(out)
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test] fn dual(){let v=json!({"dimensionHeaders":[{"name":"dateRange"},{"name":"date"}],"rows":[{"dimensionValues":[{"value":"prev"},{"value":"20241201"}],"metricValues":[{"value":"7"}]},{"dimensionValues":[{"value":"cur"},{"value":"20241202"}],"metricValues":[{"value":"10"}]}]});let (c,p)=parse_ga(&v,&["date"],true).unwrap();assert_eq!(c[&vec!["2024-12-02".into()]][0],10.);assert_eq!(p.unwrap()[&vec!["2024-12-01".into()]][0],7.);}
+    #[test] fn sc_country(){let v=json!({"rows":[{"keys":["tur"],"clicks":2,"impressions":10,"ctr":0.2,"position":3.0}]});assert_eq!(parse_sc(&v,&["country"]).unwrap()[&vec!["TUR".into()]][0],2.);}
+    #[test] fn ads_totals(){let v=json!({"totals":{"cells":[{"value":"4.2"},{"value":"8"}]}});assert_eq!(parse_ad(&v,0,2).unwrap()[&Vec::<String>::new()],vec![4.2,8.]);}
+    #[test] fn channel_modes(){assert!(mode_filter(0,&[]).is_none());assert!(mode_filter(1,&[]).unwrap().get("notExpression").is_some());}
+}
