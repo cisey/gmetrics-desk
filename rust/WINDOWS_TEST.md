@@ -36,3 +36,16 @@ Denetim kabulü: yeni tarayıcı girişiyle farklı hesabı seçin; yerel kasa s
 Paket x64 Windows/MSVC içindir; Python, Rust veya Visual Studio kurulması gerekmez. VCRUNTIME140.dll ve UCRT/OpenGL sistem bileşenleri gereklidir. Temiz, güncel Windows'ta eksikse yalnız Microsoft'un resmi x64 Visual C++ v14 Redistributable paketini kullanın: https://learn.microsoft.com/tr-tr/cpp/windows/latest-supported-vc-redist/ . Grafik sürücüsü ve pencere açılışı ayrıca sınanmalıdır. İmzasız önizleme, üretim sürümü değildir. BUILD_COMMIT.txt ilk satırında commit, sonraki satırlarda Rust/Cargo ve runner bilgisi bulunur. Hash bütünlük kontrolüdür, Authenticode imzası veya bit düzeyinde tekrar üretim değildir. Fiziksel temiz Windows 100/150/200% DPI ve gerçek Google/Excel kabulü henüz yapılmadı.
 
 İkinci denetim: kimlik dosyası olmayan temiz klasörde uygulamayı açıp tema ve çıktı yolunu değiştirin; kapatıp açınca korunmalı. Windows kullanıcı tercihleri %LOCALAPPDATA%/GMetricsDesk/ui-preferences.json içinde, kimlik profilinden ayrı saklanır. Yazma hatasında yeniden deneme mesajı görülmeli. AD+GA oranı engellenirse rapor notundaki somut nedeni inceleyin (URL-prefix, www, tüm hesap, zone, tarih, izin); alias otomatik eşdeğer sayılmaz.
+
+## Fiziksel kabul kayıt formu
+
+Test edilen BUILD_COMMIT.txt ilk satırı, Windows sürümü, ekran ölçeği ve test tarihi yazılmalı. Aşağıdaki senaryolarda sonuç (geçti/kaldı/uygulanamadı), gözlem ve varsa hata metni kaydedilmeli. Ekran görüntüsünde kişisel Google hesabı, mülk adı, site adı ve finans verisi gizlenmeli; token/kimlik dosyası paylaşılmamalı.
+
+- ZIP ve EXE SHA256, normal GUI açılışı, self-test; 100/150/200% DPI.
+- Kimliksiz tema/çıktı yolu değiştirip kapat/aç; iki ayrı Google oturumu, kısmi izin, yenileme, kasaya hatırlama/silme.
+- Aynı bitmiş dönem, aynı saat dilimi ve kaynak kapsamında 33 rapor; Python ve Google paneli, gerçek sıfır/eksik değer, yetki kısıtı, 4/7 gün; SC byProperty/byPage ve AD+GA kapsam retleri.
+- Durdur: isteğin ağda beklediği ve retry beklemesi olduğu iki farklı senaryoda geçen süre; iptal sonrası yeni rapor yayımı olmamalı. Blocking istek zaman aşımına kadar bekleyebilir.
+- CSV/Markdown sırası, Türkçe, pipe karakteri, Excel aç/kaydet/aç ve mevcut dosyaya yazmama. Disk/kilit hatasını yalnız geçici test klasöründe dene.
+- 50 bin satırlık raporda süre ve arayüz kullanılabilirliği; gerçek performans ölçümü ayrı tutulur.
+
+Başarısız veya uygulanamayan senaryolar başarılı sayılmaz. Main'e geçiş için açık kullanıcı onayı gerekir.

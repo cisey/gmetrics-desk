@@ -1,0 +1,60 @@
+name: Rust clean Windows build comparison
+on:
+  push:
+    branches: [rust-migration]
+    paths: ['.github/workflows/rust-reproducibility.yml', 'rust/Cargo.lock', 'rust/Cargo.toml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: '1.100.1'
+      - name: Two clean locked builds in the same target path
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!(Test-Path Cargo.lock)) { throw "Cargo.lock missing" }
+          $env:CARGO_INCREMENTAL = '0'
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'gmetrics-clean-target'
+          $evidence = Join-Path $env:RUNNER_TEMP 'gmetrics-build-evidence'
+          New-Item -ItemType Directory -Force $evidence | Out-Null
+          $hashes = @()
+          for ($i = 1; $i -le 2; $i++) {
+            if (Test-Path $env:CARGO_TARGET_DIR) {
+              Remove-Item -LiteralPath $env:CARGO_TARGET_DIR -Recurse -Force
+            }
+            cargo build --locked --release
+            if ($LASTEXITCODE -ne 0) { throw "Clean build $i failed" }
+            $exe = Join-Path $env:CARGO_TARGET_DIR 'release/gmetrics-desk.exe'
+            $p = Start-Process -FilePath $exe -ArgumentList '--self-test' -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Clean build $i self-test failed" }
+            $hashes += (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLower()
+          }
+          $equal = $hashes[0] -eq $hashes[1]
+          $report = [ordered]@{
+            commit = $env:GITHUB_SHA
+            runner = "$env:ImageOS $env:ImageVersion"
+            rustc = ((rustc --version --verbose) -join '; ')
+            cargo = (cargo --version)
+            lock_sha256 = (Get-FileHash Cargo.lock -Algorithm SHA256).Hash.ToLower()
+            first_sha256 = $hashes[0]
+            second_sha256 = $hashes[1]
+            identical = $equal
+            scope = 'Same runner and target path; not independent machines or signed builds'
+          }
+          $report | ConvertTo-Json | Tee-Object -FilePath (Join-Path $evidence 'clean-build-comparison.json')
+          if (!$equal) { Write-Warning "Clean EXE hashes differ. Reproducibility not established." }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: clean-windows-build-evidence
+          path: ${{ runner.temp }}/gmetrics-build-evidence/clean-build-comparison.json
+          if-no-files-found: error

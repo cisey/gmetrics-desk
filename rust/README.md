@@ -67,3 +67,6 @@ Denetim 5: GMD-13/14/17 — sabit Rust sürümü, CI action SHA'ları, Windows r
 İkinci bağımsız denetim: GMD-21/22 düzeltmeleri, kimliksiz UI tercihleri ve RPM ret gerekçeleri. Yeni testler bekliyor, ayrıntılar AUDIT_TRACKER.md.
 
 Üçüncü denetim öncesi [22 bulgu kabul matrisi](THIRD_AUDIT_ACCEPTANCE.md): bağımsız kapanışlar, teknik kanıt ve fiziksel kabul ayrı tutulur.
+
+
+800f227 aynı SHA CI: 78 Rust, 12 Python, dört mutasyon ve strict kalite başarılı. Üçüncü denetim GMD-23/24 için yeni regresyonlar geçti; bağımsız kapanış ve fiziksel kabul bekliyor. [Windows kabul kaydı](WINDOWS_TEST.md), [24 bulgu takibi](AUDIT_TRACKER.md). Ayrı temiz build karşılaştırma iş akışı eşitliği ölçer, imzalı/bağımsız makinelerde tekrar üretilebilirliği garanti etmez.

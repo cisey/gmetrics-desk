@@ -753,6 +753,86 @@ mod transport_regressions {
         assert!(start.elapsed() < Duration::from_secs(4));
     }
     #[test]
+    fn second_unauthorized_and_invalid_json_are_terminal() {
+        let (url, handle) = server(vec![(401, "", "{}"), (401, "", "{}")]);
+        let mut count = 0;
+        let mut refreshes = 0;
+        let result = run(&url, &Control::default(), &mut count, |refresh| {
+            if refresh {
+                refreshes += 1;
+            }
+            Ok("fixture".into())
+        });
+        assert!(result.unwrap_err().contains("401"));
+        assert_eq!(count, 2);
+        assert_eq!(refreshes, 1);
+        assert_eq!(handle.join().unwrap().len(), 2);
+
+        let (url, handle) = server(vec![(200, "", "{invalid json")]);
+        let mut count = 0;
+        assert!(run(&url, &Control::default(), &mut count, |_| Ok(
+            "fixture".into()
+        ))
+        .unwrap_err()
+        .contains("JSON"));
+        assert_eq!(count, 1);
+        assert_eq!(handle.join().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cancellation_while_http_request_is_in_flight_discards_response() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/fixture", listener.local_addr().unwrap());
+        let flag = Arc::new(AtomicBool::new(false));
+        let control = Control::new(flag.clone());
+        let handle = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("fixture did not receive request: {e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut first = String::new();
+            assert!(reader.read_line(&mut first).unwrap() > 0);
+            assert!(first.starts_with("GET /fixture "));
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            flag.store(true, Ordering::Release);
+            thread::sleep(Duration::from_millis(150));
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+            )
+            .unwrap();
+        });
+        let start = Instant::now();
+        let mut count = 0;
+        let result = run(&url, &control, &mut count, |_| Ok("fixture".into()));
+        handle.join().unwrap();
+        assert_eq!(result, Err(request_control::CANCELLED.into()));
+        assert_eq!(count, 1);
+        assert!(start.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
     fn http_forbidden_and_budget_are_not_retried() {
         let (url, handle) = server(vec![(403, "", "{}")]);
         let mut count = 249;
