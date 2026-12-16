@@ -28,8 +28,9 @@ fn cmp(a:&Cell,b:&Cell)->Ordering{
 }
 impl Desk{
     fn domains(&self)->Vec<String>{self.resources.accounts.get(&self.cfg.ad).and_then(|id|self.resources.ad_sites.get(id)).cloned().unwrap_or_default()}
-    fn auto_ad(&mut self,hint:&str){
-        self.cfg.ad_site=if self.cfg.ad==NONE{ALL.into()}else{core::unique_site_match(hint,&self.domains()).unwrap_or(NONE).into()};
+    fn mapping(&self)->Option<gmetrics_desk::quality::ScopeMapping>{
+        let m=gmetrics_desk::quality::ScopeMapping{property:self.resources.properties.get(&self.cfg.prop)?.clone(),site:self.cfg.site.clone(),account:self.resources.accounts.get(&self.cfg.ad)?.clone(),ad_site:self.cfg.ad_site.clone()};
+        if m.valid()&&self.resources.sites.contains(&m.site)&&self.domains().contains(&m.ad_site){Some(m)}else{None}
     }
     fn validate_choices(&mut self){
         if !self.resources.properties.contains_key(&self.cfg.prop){self.cfg.prop=NONE.into();}
@@ -58,7 +59,7 @@ impl Desk{
         let range=match self.range(){Ok(r)=>r,Err(e)=>{self.status=e;return;}};
         let previous=if self.cfg.compare{core::previous(range)}else{None};
         if self.cfg.compare&&previous.is_none(){self.status="Karşılaştırma dönemi hesaplanamadı.".into();return;}
-        let s=Selection{property:self.resources.properties.get(&self.cfg.prop).cloned(),site:self.resources.sites.iter().find(|v|*v==&self.cfg.site).cloned(),account:self.resources.accounts.get(&self.cfg.ad).cloned(),ad_site:(self.cfg.ad_site!=ALL).then(||self.cfg.ad_site.clone()),range,previous,mode:self.cfg.mode as u8,channels:self.cfg.excluded_channels.clone()};
+        let s=Selection{property:self.resources.properties.get(&self.cfg.prop).cloned(),site:self.resources.sites.iter().find(|v|*v==&self.cfg.site).cloned(),account:self.resources.accounts.get(&self.cfg.ad).cloned(),ad_site:(self.cfg.ad_site!=ALL).then(||self.cfg.ad_site.clone()),range,previous,mode:self.cfg.mode as u8,channels:self.cfg.excluded_channels.clone(),confirmed_mapping:self.cfg.confirmed_mapping.clone().filter(|m|self.mapping().as_ref()==Some(m))};
         self.total=REPORTS.iter().filter(|r|match r.source{Source::Ga=>s.property.is_some(),Source::Search=>s.site.is_some(),Source::Ads=>s.account.is_some(),Source::Combined=>s.property.is_some()&&s.account.is_some()}).count();
         if self.total==0{self.status="En az bir Google kaynağı seçin.".into();return;}
         self.tables.clear();self.selected=None;self.order.clear();self.sort=None;self.done=0;
@@ -126,18 +127,26 @@ impl eframe::App for Desk{
                 ui.horizontal_wrapped(|ui|{
                     let props=std::iter::once(NONE.into()).chain(self.resources.properties.keys().cloned()).collect::<Vec<_>>();
                     if choice(ui,"ga","GA4",&mut self.cfg.prop,props){
-                        let hint=self.cfg.prop.clone();
-                        if hint!=NONE{self.cfg.site=core::unique_site_match(&hint,&self.resources.sites).unwrap_or(NONE).into();self.auto_ad(&hint);}
+                        self.cfg.site=NONE.into();self.cfg.ad_site=if self.cfg.ad==NONE{ALL.into()}else{NONE.into()};self.cfg.confirmed_mapping=None;
                     }
                     let sites=std::iter::once(NONE.into()).chain(self.resources.sites.iter().cloned()).collect::<Vec<_>>();
-                    if choice(ui,"sc","Search Console",&mut self.cfg.site,sites){let hint=self.cfg.site.clone();self.auto_ad(&hint);}
+                    if choice(ui,"sc","Search Console",&mut self.cfg.site,sites){self.cfg.confirmed_mapping=None;if self.cfg.ad!=NONE{self.cfg.ad_site=NONE.into();}}
                 });
                 ui.horizontal_wrapped(|ui|{
                     let accounts=std::iter::once(NONE.into()).chain(self.resources.accounts.keys().cloned()).collect::<Vec<_>>();
-                    if choice(ui,"ads","AdSense",&mut self.cfg.ad,accounts){self.cfg.ad_site=ALL.into();let hint=if self.cfg.prop!=NONE{self.cfg.prop.clone()}else{self.cfg.site.clone()};self.auto_ad(&hint);}
+                    if choice(ui,"ads","AdSense",&mut self.cfg.ad,accounts){self.cfg.ad_site=if self.cfg.ad==NONE{ALL.into()}else{NONE.into()};self.cfg.confirmed_mapping=None;}
                     let domains=std::iter::once(NONE.into()).chain(std::iter::once(ALL.into())).chain(self.domains()).collect::<Vec<_>>();
-                    choice(ui,"adsite","AdSense sitesi",&mut self.cfg.ad_site,domains);
+                    if choice(ui,"adsite","AdSense sitesi",&mut self.cfg.ad_site,domains){self.cfg.confirmed_mapping=None;}
                 });
+                if self.cfg.prop!=NONE{
+                    if let Some(s)=core::unique_site_match(&self.cfg.prop,&self.resources.sites){ui.small(format!("SC ad önerisi (doğrulanmadı; elle seçin): {s}"));}
+                    if let Some(s)=core::unique_site_match(&self.cfg.prop,&self.domains()){ui.small(format!("AdSense ad önerisi (doğrulanmadı; elle seçin): {s}"));}
+                }
+                if self.cfg.prop!=NONE&&self.cfg.ad!=NONE{
+                    let mapping=self.mapping();let mut confirmed=mapping.is_some()&&self.cfg.confirmed_mapping.as_ref()==mapping.as_ref();
+                    if ui.add_enabled(mapping.is_some(),egui::Checkbox::new(&mut confirmed,"GA4, SC domain ve AdSense aynı site kapsamına ait; doğruladım")).changed(){self.cfg.confirmed_mapping=if confirmed{mapping}else{None};}
+                    ui.small("Birleşik oran ayrıca gerçek GA alan adı ve saat dilimi kontrolünden geçer; tüm hesapta oran yok.");
+                }
                 ui.horizontal_wrapped(|ui|{
                     choice(ui,"range","Dönem",&mut self.cfg.range,RANGES.iter().map(|s|s.to_string()));
                     if self.cfg.range=="Özel aralık"{ui.add(egui::TextEdit::singleline(&mut self.cfg.start).desired_width(100.).hint_text("YYYY-AA-GG"));ui.add(egui::TextEdit::singleline(&mut self.cfg.end).desired_width(100.).hint_text("YYYY-AA-GG"));}
@@ -195,6 +204,7 @@ impl eframe::App for Desk{
                 match self.tables.get(&name){
                     Some(Ok(t))=>{
                         ui.small(format!("{} satır",t.rows.len()));
+                        for note in &t.notes{ui.small(note);}
                         let widths:Vec<f32>=t.cols.iter().map(|c|if c.kind==Kind::Text{230.}else{140.}).collect();
                         egui::ScrollArea::horizontal().show(ui,|ui|{
                             ui.horizontal(|ui|{for (i,c) in t.cols.iter().enumerate(){let suffix=match self.sort{Some((j,true)) if i==j=>" ↑",Some((j,false)) if i==j=>" ↓",_=>""};if ui.add_sized([widths[i],26.],egui::Button::new(format!("{}{suffix}",c.label))).clicked(){clicked=Some(i);}}});

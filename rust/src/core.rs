@@ -41,7 +41,7 @@ pub enum Cell { Text(String), Number(f64), Empty, New }
 #[derive(Clone, Debug)]
 pub struct Column { pub label: String, pub kind: Kind }
 #[derive(Clone, Debug, Default)]
-pub struct Table { pub cols: Vec<Column>, pub rows: Vec<Vec<Cell>>, pub invert_delta: bool, pub row_invert: Vec<bool> }
+pub struct Table { pub cols: Vec<Column>, pub rows: Vec<Vec<Cell>>, pub invert_delta: bool, pub row_invert: Vec<bool>, pub notes: Vec<String> }
 pub fn delta(c: f64,p: f64) -> Cell {
     if !c.is_finite() || !p.is_finite() { return Cell::Empty; }
     if p == 0.0 { if c == 0.0 { Cell::Empty } else { Cell::New } }
@@ -172,17 +172,22 @@ fn csv_text(s:&str)->String {
 pub fn write_csv<W:Write>(mut out:W,t:&Table)->Result<(),Box<dyn std::error::Error>> {
     out.write_all(&[0xef,0xbb,0xbf])?;
     let mut w=csv::WriterBuilder::new().delimiter(b';').terminator(csv::Terminator::CRLF).from_writer(out);
-    w.write_record(t.cols.iter().map(|c|csv_text(&c.label)))?;
-    for row in &t.rows {w.write_record(t.cols.iter().zip(row).map(|(col,c)|match c{
+    let mut headers:Vec<_>=t.cols.iter().map(|c|csv_text(&c.label)).collect();
+    if !t.notes.is_empty(){headers.push(csv_text(&format!("Rapor bilgisi: {}",t.notes.join(" | "))));}
+    w.write_record(headers)?;
+    for row in &t.rows {let mut record:Vec<_>=t.cols.iter().zip(row).map(|(col,c)|match c{
         Cell::Text(s)=>csv_text(s),Cell::Number(v) if col.kind==Kind::Int=>number(*v,0,false),
         Cell::Number(v) if col.kind!=Kind::Delta=>number(*v,4,false),
         _=>format_cell(c,col.kind)
-    }))?;}
+    }).collect();if !t.notes.is_empty(){record.push(csv_text(&t.notes.join(" | ")));}w.write_record(record)?;}
     w.flush()?;Ok(())
 }
 pub fn markdown_table(t:&Table, limit:usize)->String{
     fn esc(s:&str)->String{s.replace('|',"/").replace(['\r','\n']," ")}
-    let mut out=format!("| {} |\n|{}|\n",t.cols.iter().map(|c|esc(&c.label)).collect::<Vec<_>>().join(" | "),vec!["---";t.cols.len()].join("|"));
+    let mut out=String::new();
+    for note in &t.notes{out.push_str(&format!("- {}\n",esc(note)));}
+    if !t.notes.is_empty(){out.push('\n');}
+    out.push_str(&format!("| {} |\n|{}|\n",t.cols.iter().map(|c|esc(&c.label)).collect::<Vec<_>>().join(" | "),vec!["---";t.cols.len()].join("|")));
     for row in t.rows.iter().take(limit) {
         out.push_str(&format!("| {} |\n",t.cols.iter().zip(row).map(|(c,v)|esc(&format_cell(v,c.kind))).collect::<Vec<_>>().join(" | ")));
     }

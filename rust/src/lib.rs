@@ -9,3 +9,4 @@ pub mod export;
 pub mod worker;
 pub mod credential;
 pub mod smoke;
+pub mod quality;

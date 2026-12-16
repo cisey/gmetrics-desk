@@ -7,11 +7,11 @@ Durumlar: açık, uygulama kısmi, test bekliyor, doğrulandı. Doğrulandı yal
 
 | ID | Önem | Bulgu | Durum | Kabul / kalan |
 |---|---|---|---|---|
-| GMD-01 | Yüksek | Ölçülmemiş gelir/sayım sıfır | Test bekliyor | Gerçek sıfır -100%, eksik boş, günlük ayrım ve normal özet; kısmi kalite metadata GMD-04 ile |
-| GMD-02 | Yüksek | Yanlış otomatik eşleme ve birleşik kapsam | Açık | Tam kimlik, öneri ve açık onay; yanlış/tüm hesapta RPM yok |
-| GMD-03 | Yüksek | Para birimi/saat dilimi | Açık | GA/AD metadata, görünür birim, farklı dilimde RPM yok |
+| GMD-01 | Yüksek | Ölçülmemiş gelir/sayım sıfır | CI geçti, dış kabul açık | Gerçek sıfır -100%, eksik boş, günlük ayrım ve normal özet; kısmi kalite metadata GMD-04 ile |
+| GMD-02 | Yüksek | Yanlış otomatik eşleme ve birleşik kapsam | Uygulama kısmi, CI bekliyor | Tam kimlik, öneri ve açık onay; yanlış/tüm hesapta RPM yok |
+| GMD-03 | Yüksek | Para birimi/saat dilimi | Uygulama kısmi, CI bekliyor | GA/AD metadata, görünür birim, farklı dilimde RPM yok |
 | GMD-04 | Yüksek | Şema ve kısmi veri | Uygulama kısmi | Üretim başlık ve tarih alanı kontrolü eklendi; metadata, boş neden, tipler, kalite ve kaynak listesi hâlâ açık |
-| GMD-05 | Orta | Tarih/SC kesinleşme | Açık | PT ve gerçek kapsam; taze veri/boş tarih |
+| GMD-05 | Orta | Tarih/SC kesinleşme | Uygulama kısmi | PT ve gerçek kapsam; taze veri/boş tarih |
 | GMD-06 | Orta | Kota/sayfalama/başarısız tekrar | Uygulama kısmi | GA değişen toplam kontrolü; retry, limit, cache ve taşıyıcı testleri açık |
 | GMD-07 | Yüksek | İptal gecikmesi/son rapor | Uygulama kısmi | Son rapor kontrolü ve test eklendi; ağ ve OAuth iptal, gecikme ölçümü açık |
 | GMD-08 | Orta | Oturum kaynağı/hesap değişimi | Açık | Ayrı giriş, kasa silme/Google izni, kısmi kapsam |
@@ -27,3 +27,6 @@ Durumlar: açık, uygulama kısmi, test bekliyor, doğrulandı. Doğrulandı yal
 
 ## Değişiklik 1
 Eksik veri ve şema, GA toplam değişimi, son rapor iptal ve ayırt edici günlük metrik fixture. Önceki testin eksik sayımda 0 bekleyen assertion'ı bilinçli olarak daha sıkı hale getirildi; hiçbir test silinmedi. Aynı işlev gerçek 0 için ayrı testle korunur. Test sonuçları bekliyor. Fiziksel Windows ve gerçek Google hesabı kabulü olmadan kapatma yok.
+
+## Değişiklik 2
+acfbab5 için Windows kilitli test, release, self-test, paket ve Python CI başarılı (49739474073). GMD-02/03: benzer ad yalnız öneri; sabit kimlikli açık eşleme, SC domain tam eşitliği, gerçek GA hostName/eventCount kontrolü ve aynı saat dilimi/AdSense tarih/kaynak kalite şartı. Bilinmeyen veya farklı kapsamda oran boş. GA/AdSense metadata, para birimi, gerçekleşen AdSense aralığı, genel kalite işaretleri UI/CSV/Markdown'a eklenir. Parasal değişimde farklı/bilinmeyen para birimi engellenir. SC final isteği ve tazelik uyarısı eklendi. HostName kontrolü tüm sitenin kapsandığını kanıtlamaz; açık kullanıcı onayı gerekli; canlı hesap kabulü yok. API uyarılarının ayrıntıları ve SC gerçek kesinleşen gün, kalite etkisi ve tip denetimi hâlâ açık. Önceki 33 rapor fixture'ının beklediği birleşik oran aynen korunur; pozitif fixture artık açık eşleme ve kaynak metadata içerir, negatif fixture oranı boş zorunlu kılar. Yeni commit test bekliyor. Kaynaklar: https://developers.google.com/analytics/devguides/reporting/data/v1/rest/v1beta/ResponseMetaData ; https://developers.google.com/adsense/management/reference/rest/v2/ReportResult ; https://developers.google.com/adsense/management/reference/rest/v2/accounts .

@@ -57,7 +57,7 @@ pub fn parse_ga(v:&Value,dims:&[&str],dual:bool)->Result<(Rows,Option<Rows>),Str
     Ok((cur,dual.then_some(prev)))
 }
 pub fn sc_body(dims:&[&str],rng:Range)->Value{
-    let mut v=json!({"startDate":rng.0.to_string(),"endDate":rng.1.to_string(),"rowLimit":5000});
+    let mut v=json!({"startDate":rng.0.to_string(),"endDate":rng.1.to_string(),"rowLimit":5000,"dataState":"final"});
     if !dims.is_empty(){v["dimensions"]=json!(dims);} v
 }
 pub fn parse_sc(v:&Value,dims:&[&str])->Result<Rows,String>{
@@ -163,4 +163,37 @@ mod audit_schema_tests{
         // Search Console can legitimately return an empty response at the end of pagination.
         assert!(parse_sc(&json!({}),&["query"]).unwrap().is_empty());
     }
+}
+
+pub fn ga_metadata(v:&Value)->crate::quality::Metadata{
+    let m=&v["metadata"];let mut out=crate::quality::Metadata{currency:crate::quality::currency(m["currencyCode"].as_str()),zone:crate::quality::zone(m["timeZone"].as_str()),..Default::default()};
+    if m["subjectToThresholding"]==true{out.partial=true;out.notes.push("GA4 eşikleme uygulanmış".into());}
+    if m["dataLossFromOtherRow"]==true{out.partial=true;out.notes.push("GA4 diğer satırda veri kaybı bildirdi".into());}
+    if m["samplingMetadatas"].as_array().is_some_and(|a|!a.is_empty()){out.partial=true;out.notes.push("GA4 örnekleme bildirdi".into());}
+    if m["schemaRestrictionResponse"]["activeMetricRestrictions"].as_array().is_some_and(|a|!a.is_empty()){out.partial=true;out.notes.push("GA4 metrik erişim kısıtı bildirdi".into());}
+    if m["emptyReason"].as_str().is_some_and(|s|!s.is_empty()){out.partial=true;out.notes.push("GA4 boş rapor nedeni bildirdi".into());}
+    out
+}
+fn report_date(v:&Value)->Option<chrono::NaiveDate>{chrono::NaiveDate::from_ymd_opt(i32::try_from(v["year"].as_i64()?).ok()?,u32::try_from(v["month"].as_u64()?).ok()?,u32::try_from(v["day"].as_u64()?).ok()?)}
+pub fn ad_metadata(v:&Value,zone:Option<String>,requested:Range)->crate::quality::Metadata{
+    let actual=report_date(&v["startDate"]).zip(report_date(&v["endDate"]));
+    let headers=v["headers"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let money:Vec<_>=headers.iter().filter(|h|h["type"]=="METRIC_CURRENCY"||h.get("currencyCode").is_some()).collect();
+    let currencies:Vec<_>=money.iter().map(|h|crate::quality::currency(h["currencyCode"].as_str())).collect();
+    let currency=currencies.first().cloned().flatten().filter(|c|currencies.iter().all(|x|x.as_ref()==Some(c)));
+    let mut m=crate::quality::Metadata{currency,zone,actual,..Default::default()};
+    if actual!=Some(requested){m.partial=true;m.notes.push("AdSense gerçekleşen tarih aralığı istenen aralıktan farklı".into());}
+    if let Some(w)=v["warnings"].as_array(){if !w.is_empty(){m.partial=true;m.notes.push(format!("AdSense {} kaynak uyarısı bildirdi",w.len()));}}
+    m
+}
+#[cfg(test)]
+mod metadata_tests{
+ use super::*;
+ #[test]fn actual_currency_zone_and_quality(){
+   let range=(chrono::NaiveDate::from_ymd_opt(2026,12,1).unwrap(),chrono::NaiveDate::from_ymd_opt(2026,12,7).unwrap());
+   let g=ga_metadata(&json!({"metadata":{"currencyCode":"USD","timeZone":"Europe/Istanbul","subjectToThresholding":true}}));
+   assert_eq!(g.currency.as_deref(),Some("USD"));assert_eq!(g.zone.as_deref(),Some("Europe/Istanbul"));assert!(g.partial);
+   let a=ad_metadata(&json!({"headers":[{"name":"ESTIMATED_EARNINGS","type":"METRIC_CURRENCY","currencyCode":"TRY"}],"startDate":{"year":2026,"month":12,"day":1},"endDate":{"year":2026,"month":12,"day":6}}),Some("America/Los_Angeles".into()),range);
+   assert_eq!(a.currency.as_deref(),Some("TRY"));assert!(a.partial);assert_ne!(a.actual,Some(range));
+ }
 }

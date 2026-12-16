@@ -2,17 +2,34 @@
 use crate::{client::GoogleClient,core::{self,Cell,Column,Kind,Range,Rows,Table},reports::{Report,Source,REPORTS}};
 // Transport abstraction lets the report engine be tested without accounts or network.
 pub trait ReportApi{
+    fn begin_fetch(&mut self){}
+    fn metadata(&self,_r:&Report,_range:Range,_mode:u8)->Option<crate::quality::Metadata>{None}
+    fn verify_hosts(&mut self,_mapping:&crate::quality::ScopeMapping,_range:Range)->bool{false}
     fn ga(&mut self,prop:&str,r:&Report,range:Range,prev:Option<Range>,mode:u8,channels:&[String])->Result<(Rows,Option<Rows>),String>;
     fn sc(&mut self,site:&str,r:&Report,range:Range)->Result<Rows,String>;
     fn ads(&mut self,account:&str,site:Option<&str>,r:&Report,range:Range)->Result<Rows,String>;
 }
 impl ReportApi for GoogleClient{
+    fn begin_fetch(&mut self){self.clear_metadata();}
+    fn metadata(&self,r:&Report,range:Range,mode:u8)->Option<crate::quality::Metadata>{self.report_metadata(r,range,mode)}
+    fn verify_hosts(&mut self,m:&crate::quality::ScopeMapping,range:Range)->bool{
+        let r=Report{source:Source::Ga,name:"Kapsam doğrulama",dims:&["hostName"],metrics:&["eventCount"],compare:false,order_dim:true,special:None};
+        match GoogleClient::ga(self,&m.property,&r,range,None,0,&[]){
+            Ok((rows,_))=>!rows.is_empty()&&rows.iter().all(|(k,v)|k.len()==1&&k[0].eq_ignore_ascii_case(&m.ad_site)&&v.first().is_some_and(|n|*n>0.))&&self.report_metadata(&r,range,0).is_some_and(|meta|!meta.partial&&meta.zone.is_some()),
+            Err(_)=>false,
+        }
+    }
     fn ga(&mut self,p:&str,r:&Report,d:Range,v:Option<Range>,m:u8,c:&[String])->Result<(Rows,Option<Rows>),String>{GoogleClient::ga(self,p,r,d,v,m,c)}
     fn sc(&mut self,s:&str,r:&Report,d:Range)->Result<Rows,String>{GoogleClient::sc(self,s,r,d)}
     fn ads(&mut self,a:&str,s:Option<&str>,r:&Report,d:Range)->Result<Rows,String>{GoogleClient::ads(self,a,s,r,d)}
 }
 #[derive(Clone,Debug)]
-pub struct Selection{pub property:Option<String>,pub site:Option<String>,pub account:Option<String>,pub ad_site:Option<String>,pub range:Range,pub previous:Option<Range>,pub mode:u8,pub channels:Vec<String>}
+pub struct Selection{pub property:Option<String>,pub site:Option<String>,pub account:Option<String>,pub ad_site:Option<String>,pub range:Range,pub previous:Option<Range>,pub mode:u8,pub channels:Vec<String>,pub confirmed_mapping:Option<crate::quality::ScopeMapping>}
+impl Selection{
+    fn mapping(&self)->Option<&crate::quality::ScopeMapping>{
+        self.confirmed_mapping.as_ref().filter(|m|m.valid()&&self.property.as_deref()==Some(m.property.as_str())&&self.site.as_deref()==Some(m.site.as_str())&&self.account.as_deref()==Some(m.account.as_str())&&self.ad_site.as_deref()==Some(m.ad_site.as_str()))
+    }
+}
 pub struct ReportResult{pub report:Report,pub result:Result<Table,String>}
 #[derive(Default)]
 struct Cache{split:Option<(Rows,Rows)>,ad_daily:Option<Rows>}
@@ -61,8 +78,8 @@ fn execute(client:&mut impl ReportApi,r:&Report,s:&Selection,cache:&mut Cache)->
         Source::Ga=>{
             let prop=s.property.as_deref().ok_or("GA4 mülkü seçilmedi")?;
             match r.special{
-                Some("split_daily")=>{get_split(client,s,cache)?;let (c,b)=cache.split.as_ref().ok_or("Günlük veri yok")?;return Ok(split_daily_table(c,b));}
-                Some("split_summary")=>{let (all,_)=client.ga(prop,r,s.range,None,0,&s.channels)?;let (c,p)=client.ga(prop,r,s.range,prev,1,&s.channels)?;let (b,_)=client.ga(prop,r,s.range,None,2,&s.channels)?;return Ok(split_summary_table(r,&all,&c,&b,p.as_ref()));}
+                Some("split_daily")=>{get_split(client,s,cache)?;let (c,b)=cache.split.as_ref().ok_or("Günlük veri yok")?;let mut t=split_daily_table(c,b);add_metadata(&mut t,"GA temiz",client.metadata(r,s.range,1).as_ref());add_metadata(&mut t,"GA dışlanan",client.metadata(r,s.range,2).as_ref());return Ok(t);}
+                Some("split_summary")=>{let (all,_)=client.ga(prop,r,s.range,None,0,&s.channels)?;let (c,p)=client.ga(prop,r,s.range,prev,1,&s.channels)?;let (b,_)=client.ga(prop,r,s.range,None,2,&s.channels)?;let mut t=split_summary_table(r,&all,&c,&b,p.as_ref());for(mode,label)in [(0,"GA toplam"),(1,"GA temiz"),(2,"GA dışlanan")]{add_metadata(&mut t,label,client.metadata(r,s.range,mode).as_ref());}if let Some(d)=prev{add_metadata(&mut t,"GA önceki temiz",client.metadata(r,d,1).as_ref());}return Ok(t);}
                 _=>client.ga(prop,r,s.range,prev,s.mode,&s.channels)?
             }
         }
@@ -70,12 +87,64 @@ fn execute(client:&mut impl ReportApi,r:&Report,s:&Selection,cache:&mut Cache)->
         Source::Ads=>{let acct=s.account.as_deref().ok_or("AdSense hesabı seçilmedi")?;
             let c=if r.dims==["DATE"]{get_ad_daily(client,s,cache)?;cache.ad_daily.clone().ok_or("Günlük AdSense verisi yok")?}else{client.ads(acct,s.ad_site.as_deref(),r,s.range)?};
             let p=prev.map(|p|client.ads(acct,s.ad_site.as_deref(),r,p)).transpose()?;(c,p)}
-        Source::Combined=>{get_split(client,s,cache)?;get_ad_daily(client,s,cache)?;let (c,b)=cache.split.as_ref().ok_or("GA4 günlük veri yok")?;return Ok(core::combined(c,b,cache.ad_daily.as_ref().ok_or("AdSense günlük veri yok")?));}
+        Source::Combined=>{
+            get_split(client,s,cache)?;get_ad_daily(client,s,cache)?;
+            let (c,b)=cache.split.as_ref().ok_or("GA4 günlük veri yok")?;
+            let mut table=core::combined(c,b,cache.ad_daily.as_ref().ok_or("AdSense günlük veri yok")?);
+            let daily=REPORTS.iter().find(|r|r.special==Some("split_daily")).ok_or("GA günlük tanımı")?;
+            let ad=REPORTS.iter().find(|r|r.source==Source::Ads&&r.dims==["DATE"]).ok_or("AdSense günlük tanımı")?;
+            let cm=client.metadata(daily,s.range,1);let bm=client.metadata(daily,s.range,2);let am=client.metadata(ad,s.range,0);
+            let mapping=s.mapping();
+            let preliminary=crate::quality::allow_rate(mapping,cm.as_ref(),bm.as_ref(),am.as_ref(),s.range,true);
+            let hosts=preliminary&&mapping.is_some_and(|m|client.verify_hosts(m,s.range));
+            let allowed=crate::quality::allow_rate(mapping,cm.as_ref(),bm.as_ref(),am.as_ref(),s.range,hosts);
+            if !allowed{for row in &mut table.rows{row[5]=Cell::Empty;}table.notes.push("Birleşik oran hesaplanmadı: açık eşleme, tek doğrulanmış GA alan adı, aynı saat dilimi, tam dönem ve para birimi gerekli. Kaynak toplamları ayrı tutulur.".into());}
+            else{table.notes.push("Birleşik oran: açık kaynak eşlemesi ve rapor döneminde tek gözlenen GA alan adı kontrol edildi. GA/AdSense kapsamı kullanıcının onayına dayanır.".into());}
+            add_metadata(&mut table,"GA temiz",cm.as_ref());
+            add_metadata(&mut table,"GA dışlanan",bm.as_ref());
+            add_metadata(&mut table,"AdSense",am.as_ref());
+            let currency=am.as_ref().and_then(|m|m.currency.as_deref()).unwrap_or("birim bilinmiyor");
+            for col in table.cols.iter_mut().filter(|c|c.kind==Kind::Money){col.label.push_str(&format!(" ({currency})"));}
+            return Ok(table);
+        }
     };
-    Ok(core::compose(&labels,&specs,&c,p.as_ref(),r.order_dim))
+    let mut table=core::compose(&labels,&specs,&c,p.as_ref(),r.order_dim);
+    let mode=if r.source==Source::Ga{s.mode}else{0};
+    let m=client.metadata(r,s.range,mode);
+    let old=prev.and_then(|d|client.metadata(r,d,mode));
+    decorate(&mut table,r,&specs,m.as_ref(),old.as_ref(),prev.is_some());
+    Ok(table)
+}
+fn add_metadata(t:&mut Table,label:&str,m:Option<&crate::quality::Metadata>){
+    if let Some(m)=m{
+        let range=m.actual.map(|(s,e)|format!("; gerçekleşen {s}–{e}")).unwrap_or_default();
+        t.notes.push(format!("{label}: saat dilimi {}; para birimi {}{range}{}",m.zone.as_deref().unwrap_or("bilinmiyor"),m.currency.as_deref().unwrap_or("bilinmiyor/uygulanmaz"),if m.partial{"; kısmi/kalite uyarısı"}else{""}));
+        for note in &m.notes{t.notes.push(format!("{label}: {note}"));}
+    }else{t.notes.push(format!("{label}: kaynak metadata doğrulanamadı"));}
+}
+fn decorate(t:&mut Table,r:&Report,specs:&[(&str,Kind)],m:Option<&crate::quality::Metadata>,old:Option<&crate::quality::Metadata>,compare:bool){
+    add_metadata(t,"Bu dönem",m);
+    if compare{add_metadata(t,"Önceki dönem",old);}
+    if !specs.iter().any(|(_,k)|*k==Kind::Money){return;}
+    let currency=m.and_then(|m|m.currency.as_deref());
+    let prev_currency=old.and_then(|m|m.currency.as_deref());
+    let comparable=currency.is_some()&&currency==prev_currency;
+    if r.dims.is_empty(){
+        for (row,(_,kind)) in t.rows.iter_mut().zip(specs){
+            if *kind==Kind::Money{
+                if let Cell::Text(label)=&mut row[0]{label.push_str(&format!(" (bu dönem {}; önceki {})",currency.unwrap_or("birim bilinmiyor"),prev_currency.unwrap_or("birim bilinmiyor")));}
+                if compare&&!comparable{row[3]=Cell::Empty;}
+            }
+        }
+    }else{
+        let previous_col=r.dims.len()+specs.len();
+        for (i,c) in t.cols.iter_mut().enumerate(){if c.kind==Kind::Money{let code=if compare&&i==previous_col{prev_currency}else{currency};c.label.push_str(&format!(" ({})",code.unwrap_or("birim bilinmiyor")));}}
+        if compare&&specs.first().is_some_and(|(_,k)|*k==Kind::Money)&&!comparable{for row in &mut t.rows{if let Some(delta)=row.last_mut(){*delta=Cell::Empty;}}}
+    }
+    if compare&&!comparable{t.notes.push("Para birimi farklı veya bilinmiyor: parasal değişim hesaplanmadı.".into());}
 }
 pub fn fetch(client:&mut impl ReportApi,s:&Selection,mut should_cancel:impl FnMut()->bool,mut on_result:impl FnMut(ReportResult))->bool{
-    let mut cache=Cache::default();
+    client.begin_fetch();let mut cache=Cache::default();
     for r in REPORTS.iter().filter(|r|match r.source{Source::Ga=>s.property.is_some(),Source::Search=>s.site.is_some(),Source::Ads=>s.account.is_some(),Source::Combined=>s.property.is_some()&&s.account.is_some()}){
         if should_cancel(){return false;}
         on_result(ReportResult{report:*r,result:execute(client,r,s,&mut cache)});
@@ -91,12 +160,14 @@ mod integration{
     use chrono::NaiveDate;
     #[derive(Default)]struct Fake{calls:Vec<(Source,String,u8,bool)>,fail_ga:bool}
     fn d(s:&str)->NaiveDate{NaiveDate::parse_from_str(s,"%Y-%m-%d").unwrap()}
-    fn selection()->Selection{Selection{property:Some("properties/1".into()),site:Some("sc-domain:example.com".into()),account:Some("accounts/pub-1".into()),ad_site:Some("example.com".into()),range:(d("2026-12-01"),d("2026-12-07")),previous:Some((d("2026-11-24"),d("2026-11-30"))),mode:1,channels:vec!["Direct".into()]}}
+    fn selection()->Selection{Selection{property:Some("properties/1".into()),site:Some("sc-domain:example.com".into()),account:Some("accounts/pub-1".into()),ad_site:Some("example.com".into()),range:(d("2026-12-01"),d("2026-12-07")),previous:Some((d("2026-11-24"),d("2026-11-30"))),mode:1,channels:vec!["Direct".into()],confirmed_mapping:Some(crate::quality::ScopeMapping{property:"properties/1".into(),site:"sc-domain:example.com".into(),account:"accounts/pub-1".into(),ad_site:"example.com".into()})}}
     fn rows(r:&Report,range:Range,v:f64)->Rows{
         let key=r.dims.iter().map(|d|if matches!(*d,"date"|"DATE"){range.0.to_string()}else{"sample".into()}).collect();
         Rows::from([(key,vec![v;r.metrics.len()])])
     }
     impl ReportApi for Fake{
+        fn metadata(&self,_:&Report,range:Range,_:u8)->Option<crate::quality::Metadata>{Some(crate::quality::Metadata{currency:Some("TRY".into()),zone:Some("Europe/Istanbul".into()),actual:Some(range),..Default::default()})}
+        fn verify_hosts(&mut self,_:&crate::quality::ScopeMapping,_:Range)->bool{true}
         fn ga(&mut self,_:&str,r:&Report,d:Range,p:Option<Range>,mode:u8,_:&[String])->Result<(Rows,Option<Rows>),String>{
             self.calls.push((Source::Ga,r.name.into(),mode,p.is_some()));
             if self.fail_ga{return Err("GA fixture failure".into());}
@@ -116,6 +187,12 @@ mod integration{
         let combo=results.iter().find(|r|r.report.source==Source::Combined).unwrap().result.as_ref().unwrap();
         assert_eq!(combo.rows[0],vec![Cell::Text("2026-12-01".into()),Cell::Number(200.),Cell::Number(50.),Cell::Number(300.),Cell::Number(4.),Cell::Number(20.)]);
         assert_eq!(api.calls.iter().filter(|(s,n,_,dual)|*s==Source::Ga&&n=="Özet"&&*dual).count(),1);
+    }
+    #[test]fn unconfirmed_combined_rate_is_blank(){
+        let mut api=Fake::default();let mut s=selection();s.confirmed_mapping=None;let mut results=vec![];
+        assert!(fetch(&mut api,&s,||false,|r|results.push(r)));
+        let t=results.iter().find(|r|r.report.source==Source::Combined).unwrap().result.as_ref().unwrap();
+        assert_eq!(t.rows[0][4],Cell::Number(4.));assert_eq!(t.rows[0][5],Cell::Empty);
     }
     #[test]fn partial_failure_keeps_other_services(){
         let mut api=Fake{fail_ga:true,..Default::default()};let mut results=vec![];
