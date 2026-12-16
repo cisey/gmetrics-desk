@@ -2,7 +2,10 @@ name: Rust migration checks
 on:
   push:
     branches: [rust-migration]
-    paths: ['rust/**', '.github/workflows/rust-check.yml']
+    paths: ['rust/**', 'analytics_tool/**', 'tests/**', '.github/workflows/rust-check.yml', 'requirements*.txt']
+  pull_request:
+    branches: [main, rust-migration]
+    paths: ['rust/**', 'analytics_tool/**', 'tests/**', '.github/workflows/rust-check.yml', 'requirements*.txt']
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,27 +14,30 @@ concurrency:
   cancel-in-progress: false
 jobs:
   windows:
-    runs-on: windows-latest
+    runs-on: windows-2025
     defaults:
       run:
         working-directory: rust
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: '1.100.1'
+          components: rustfmt, clippy
       - name: Require committed dependency lock
         shell: pwsh
         run: |
           if (!(Test-Path Cargo.lock)) { throw "Committed Cargo.lock is missing" }
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             rust/target
-          key: ${{ runner.os }}-rust-${{ hashFiles('rust/Cargo.lock') }}
+          key: ${{ runner.os }}-rust-1.100.1-${{ hashFiles('rust/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-rust-
+            ${{ runner.os }}-rust-1.100.1-
       - run: cargo test --locked --all-targets
       - name: Independent known-regression mutation check
         run: python tests/mutation_check.py
@@ -49,6 +55,9 @@ jobs:
           Copy-Item WINDOWS_TEST.md package/
           Copy-Item Cargo.lock package/
           "${{ github.sha }}" | Set-Content -Encoding ascii package/BUILD_COMMIT.txt
+          (rustc --version --verbose) | Add-Content -Encoding ascii package/BUILD_COMMIT.txt
+          (cargo --version) | Add-Content -Encoding ascii package/BUILD_COMMIT.txt
+          "Runner: $env:ImageOS $env:ImageVersion" | Add-Content -Encoding ascii package/BUILD_COMMIT.txt
           $hash = (Get-FileHash package/gmetrics-desk.exe -Algorithm SHA256).Hash.ToLower()
           "$hash  gmetrics-desk.exe" | Set-Content -Encoding ascii package/SHA256SUMS.txt
       - name: Verify exact allowed package contents
@@ -57,17 +66,60 @@ jobs:
           $expected = @("BUILD_COMMIT.txt","Cargo.lock","gmetrics-desk.exe","SHA256SUMS.txt","WINDOWS_TEST.md")
           $actual = @(Get-ChildItem package -Force | ForEach-Object { $_.Name } | Sort-Object)
           if (Compare-Object ($expected | Sort-Object) $actual) { throw "Unexpected package contents" }
-          if ((Get-Content package/BUILD_COMMIT.txt).Trim() -ne "${{ github.sha }}") { throw "Wrong build commit" }
-      - uses: actions/upload-artifact@v4
+          if ((Get-Content package/BUILD_COMMIT.txt -TotalCount 1).Trim() -ne "${{ github.sha }}") { throw "Wrong build commit" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: gmetrics-desk-rust-preview-windows
           path: rust/package/
           if-no-files-found: error
   python-baseline:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -v
+  quality:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: '1.100.1'
+          components: rustfmt, clippy
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: ${{ runner.os }}-rust-quality-1.100.1-${{ hashFiles('rust/Cargo.lock') }}
+      - name: Strict formatting gate
+        run: cargo fmt --all -- --check
+      - name: Capture actual rustfmt output for developer review
+        if: failure()
+        run: |
+          cargo fmt --all
+          python3 - <<'PY'
+          import pathlib
+          for path in sorted([*pathlib.Path("src").rglob("*.rs"), *pathlib.Path("tests").rglob("*.rs")]):
+              print("GMETRICS_FMT_BEGIN " + path.as_posix())
+              for line in path.read_text(encoding="utf-8").splitlines():
+                  print("FMT|" + line)
+              print("GMETRICS_FMT_END " + path.as_posix())
+          PY
+      - name: Strict Clippy gate (no warning suppression)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Windows dependency ancestry
+        if: ${{ !cancelled() }}
+        run: |
+          for crate in chrono paste ttf-parser; do
+            echo "=== $crate ==="
+            cargo tree --locked --target x86_64-pc-windows-msvc -i "$crate"
+          done

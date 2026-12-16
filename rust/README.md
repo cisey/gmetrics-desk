@@ -61,3 +61,5 @@ Denetim 2: GMD-02/03 kapsam ve saat dilimi güvenlik kapısı; gerçek kaynak do
 Denetim 3: sınırlı retry ve iptal kontrolleri, günlük bağımlılık hatalarının yeniden istenmemesi, yanlış metrik sütunu mutasyon kontrolü. Blocking HTTP anında kesilemez; Windows ve gerçek Google ölçümü gerekli. Ayrıntı AUDIT_TRACKER.md.
 
 Denetim 4: açık yeni hesap girişi, yerel oturum kaynağı, CSV/Markdown kaçışı, atomik çıktı, görünümle aynı dışa aktarma sırası, kalıcı tema ve klasör, etkin kanal listesi ve paket izin listesi. AUDIT_TRACKER.md'de kalan testler açık tutulur.
+
+Denetim 5: GMD-13/14/17 — sabit Rust sürümü, CI action SHA'ları, Windows runtime gereksinimleri, PR format/Clippy kapısı ve [bağımlılık bakım planı](DEPENDENCY_REVIEW.md). Format/Clippy henüz geçmedi; CI gerçek çıktısı ile düzeltme yapılır. Fiziksel Windows, canlı hesap, Excel ve bağımsız tekrar denetimi gereklidir.

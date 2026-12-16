@@ -1,0 +1,11 @@
+# GMD-17 bağımlılık bakım kaydı
+Denetim temeli: 8e4d9fb. Dot'un OSV taramasında üç bakım uyarısı; doğrulanmış istismar iddiası yok. Kilit dosyası değişmedi.
+
+| Paket | RustSec | Cargo.lock doğrudan üst paketleri (tüm hedefler) | Plan |
+|---|---|---|---|
+| chrono 0.4.46 | RUSTSEC-2026-0543 | gmetrics-desk | Tarih/saat kullanım envanteri, sürdürülen alternatif (ör. time veya jiff) değerlendirmesi; tarih aralığı, yerel tarih, artık yıl, Retry-After ve Türkçe çıktı testleri korunmalı. |
+| paste 1.0.15 | RUSTSEC-2024-0436 | metal | Üst bağımlılığı güncelleme/alternatif; doğrudan kaldırmaya çalışmadan Windows ters bağımlılık ağacı doğrulanmalı. |
+| ttf-parser 0.25.1 | RUSTSEC-2026-0192 | owned_ttf_parser | Grafik/font zincirinde sürdürülen sürüm/alternatif; Türkçe glif, DPI, Windows açılış kabulü. |
+
+RustSec kaynakları: https://rustsec.org/advisories/RUSTSEC-2026-0543.html ; https://rustsec.org/advisories/RUSTSEC-2024-0436.html ; https://rustsec.org/advisories/RUSTSEC-2026-0192.html .
+Kilitli tarama ayrı CI iş akışına eklendi. Uyarıları yok sayan advisory listesi eklenmedi. Yeni tarama ve Windows ters bağımlılık ağacı sonuçları henüz alınmadı. Scheduled workflow GitHub varsayılan dalında dosya yer aldığında çalışır; bu dal main'e birleştirilmeden periyodik çalışma garantisi yoktur. Şimdilik push/PR ve manuel tetik kullanılır (manuel tetik için GitHub varsayılan dal şartı geçerli olabilir).

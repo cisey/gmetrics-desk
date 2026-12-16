@@ -19,11 +19,11 @@ Durumlar: açık, uygulama kısmi, test bekliyor, doğrulandı. Doğrulandı yal
 | GMD-10 | Orta | Görünen sıra dışa aktarımda yok | Uygulama kısmi, CI bekliyor | Sıra, 200 sınırı, Türkçe karşılaştırma |
 | GMD-11 | Orta | Tema/yol/DPI | Uygulama kısmi, CI bekliyor | Kalıcı tercihler, Windows GUI, ölçüm |
 | GMD-12 | Yüksek | Zayıf fixture/mutasyon | Uygulama kısmi | 111/112/211/212 regresyonu eklendi; mutasyonun CI'da kırılması, gerçek parser→tablo→çıktı zincirleri açık |
-| GMD-13 | Orta | Temiz Windows/runtime/tekrar üretim | Açık | Runtime belgesi, sabit zincir, fiziksel Windows |
-| GMD-14 | Orta | Format/Clippy/PR kapısı | Açık | Uyarı bastırmadan düzeltme, PR CI |
+| GMD-13 | Orta | Temiz Windows/runtime/tekrar üretim | Uygulama kısmi | Runtime belgesi, sabit zincir, fiziksel Windows |
+| GMD-14 | Orta | Format/Clippy/PR kapısı | Uygulama kısmi | Uyarı bastırmadan düzeltme, PR CI |
 | GMD-15 | Orta | Atomik çıktı ve kimlik hijyeni | Uygulama kısmi, CI bekliyor | Geçici dosya, paket izin listesi, disk hata testleri |
 | GMD-16 | Düşük | Kanal filtresi etiketi | Uygulama kısmi, CI bekliyor | Gerçek kanal listesi ve profil |
-| GMD-17 | Düşük | Bağımlılık bakım uyarıları | Açık | chrono/paste/ttf-parser ters bağımlılık ve bakım planı |
+| GMD-17 | Düşük | Bağımlılık bakım uyarıları | Uygulama kısmi | chrono/paste/ttf-parser ters bağımlılık ve bakım planı |
 
 ## Değişiklik 1
 Eksik veri ve şema, GA toplam değişimi, son rapor iptal ve ayırt edici günlük metrik fixture. Önceki testin eksik sayımda 0 bekleyen assertion'ı bilinçli olarak daha sıkı hale getirildi; hiçbir test silinmedi. Aynı işlev gerçek 0 için ayrı testle korunur. Test sonuçları bekliyor. Fiziksel Windows ve gerçek Google hesabı kabulü olmadan kapatma yok.
@@ -39,3 +39,6 @@ GMD-06/07: ortak iptal işareti, her API isteği ve yeniden deneme öncesi/sonra
 
 ### Doğrulama kaydı
 cfcc829: 49740359657 Windows job 153227321590, 40 kütüphane + 7 entegrasyon testi başarılı; Python 12/12. Özgün metrik fixture geçti, geçici mutasyon aynı assertion ile başarısız oldu ve CI bunu doğruladı. GMD-12'nin bilinen mutasyon kabulü doğrulandı, diğer parser/taşıyıcı fixture'ları açık. 4776422 değişiklikleri henüz CI sonucunu bekliyor. Markdown kaçışındaki gereksiz geçici string üretimi kaldırıldı; hiçbir beklenti değiştirilmedi.
+
+## Değişiklik 5
+bfeb500 CI 49740862270 başarılı: 46 kütüphane, 7 entegrasyon, Python 12, mutasyon ve Windows paket kontrolü. GMD-13: Windows x64 VC++ runtime gereksinimi, resmi Microsoft bağlantısı, derleyici/runner izi; CI Rust 1.100.1 ve action commitleri sabitlendi, runner işletim sistemi etiketi sabitlendi (runner imajı içeriği yine güncellenebilir). Bit eşitliği veya fiziksel Windows kabulü iddia edilmez. GMD-14: PR/Python kaynak tetikleri, bağımsız strict fmt ve Clippy kapısı, geçici salt okunur rustfmt kaynak çıktısı (CI başarısız formatı başarı saymaz). Yerelde rustfmt/cargo yok; GitHub Actions ile gerçek format çıktısı alınır, ayrı format commit'i ve Clippy düzeltmeleri sonraki aşamada. Mutasyon harness aynı ifadeyi boşluklardan bağımsız bulur, assertion değişmedi. GMD-17: lock ters bağımlılıkları ve bakım planı DEPENDENCY_REVIEW.md, RustSec tarama iş akışı, Windows cargo tree. Sonuçları bekleniyor; üç uyarının giderildiği iddia edilmez. Tüm 17 bulguda çalışma başlatıldı, hiçbiri dış kabul olmadan tamamen kapatılmadı.
