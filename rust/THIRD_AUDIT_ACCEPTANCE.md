@@ -44,3 +44,5 @@ Referanslar: ilk denetim 8e4d9fb, ikinci denetim 3ecd402 (Dot), Python main 39d5
 800f227 / 49762650395: bütün CI yeşil, 78 Rust, 12 Python, dört mutasyon. GMD-23/24 yeni fixture'ları başarılı; bağımsız karar bekliyor. GMD-06/07/12 ek canlı loopback iptal ve terminal hata testleri, GMD-13 iki temiz Windows build kanıt işi eklendi. Yeni SHA sonuçları bekleniyor. GMD-17 üç bakım uyarısı hâlâ açık, fiziksel kabul yapılmadı.
 
 6526895: kalite/Python ve Windows test/mutasyon adımları başarılı, release/temiz build sonucu bekleniyor. GMD-13/15 çevrimdışı paket doğrulayıcı, negatif test ve CI yayın öncesi gerçek klasör kontrolü eklendi. Hash/başlık kontrolü imza veya temiz fiziksel Windows kanıtı değildir. Yeni CI bekleniyor.
+
+6526895: 80 Rust, 12 Python, 4 mutasyon ve tüm kalite/paket işleri başarılı. Yeni GA kalite şeması, AdSense başlık/özet hücresi, mode filtre açıklaması ve varsayılan Python reuse opt-in değişiklikleri için yeni CI bekleniyor. 24 bulgu izlenir; yeni teknik testler bağımsız kapanış değildir.

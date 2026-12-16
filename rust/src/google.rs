@@ -247,12 +247,31 @@ pub fn parse_ad(v: &Value, nd: usize, nm: usize) -> Result<Rows, String> {
     let mut out = Rows::new();
     let rows = response_rows(v)?;
     if nd == 0 {
-        let totals = list(&v["totals"]["cells"]);
-        let cells = if totals.is_empty() {
-            rows.first().map(|r| list(&r["cells"])).unwrap_or(&[])
-        } else {
-            totals
+        if rows.len() > 1 {
+            return Err("AdSense özetinde birden fazla satır var".into());
+        }
+        let totals = match v.get("totals") {
+            None => &[][..],
+            Some(t) => t["cells"].as_array().map(Vec::as_slice)
+                .ok_or("AdSense toplam hücre dizisi geçersiz")?,
         };
+        let row_cells = match rows.first() {
+            None => &[][..],
+            Some(r) => {
+                let cells = r["cells"].as_array().map(Vec::as_slice)
+                    .ok_or("AdSense özet hücre dizisi geçersiz")?;
+                if cells.len() != nm {
+                    return Err("AdSense özet sütun sayısı uyuşmuyor".into());
+                }
+                cells
+            }
+        };
+        // A report row contains all requested metrics, including ratios.
+        // Totals are a fallback when no ordinary report row was returned.
+        let cells = if row_cells.is_empty() { totals } else { row_cells };
+        if !totals.is_empty() && totals.len() != nm {
+            return Err("AdSense toplam sütun sayısı uyuşmuyor".into());
+        }
         if !cells.is_empty() {
             if cells.len() != nm {
                 return Err("AdSense özet sütun sayısı uyuşmuyor".into());
@@ -371,6 +390,26 @@ pub fn validate_ad(v: &Value, dims: &[&str], metrics: &[&str]) -> Result<(), Str
     if names != expected {
         return Err("AdSense yanıt başlıkları istekle uyuşmuyor".into());
     }
+    let headers = v["headers"].as_array().ok_or("AdSense başlık dizisi eksik")?;
+    for (i, header) in headers.iter().enumerate() {
+        let kind = header["type"].as_str().ok_or("AdSense başlık türü eksik")?;
+        if i < dims.len() {
+            if kind != "DIMENSION" {
+                return Err("AdSense boyut başlık türü geçersiz".into());
+            }
+        } else {
+            let metric = metrics[i - dims.len()];
+            let expected_kind = match metric {
+                "ESTIMATED_EARNINGS" | "PAGE_VIEWS_RPM" | "COST_PER_CLICK" => "METRIC_CURRENCY",
+                "PAGE_VIEWS" | "IMPRESSIONS" | "CLICKS" => "METRIC_TALLY",
+                "PAGE_VIEWS_CTR" => "METRIC_RATIO",
+                _ => return Err("AdSense metrik türü doğrulanamıyor".into()),
+            };
+            if kind != expected_kind {
+                return Err("AdSense metrik başlık türü uyuşmuyor".into());
+            }
+        }
+    }
     // Required actual report date fields. No assumption about availability or finality.
     for name in ["startDate", "endDate"] {
         let d = &v[name];
@@ -418,7 +457,7 @@ mod audit_schema_tests {
     fn production_empty_schema_vs_valid_no_rows() {
         assert!(validate_ad(&json!({}), &[], &["ESTIMATED_EARNINGS"]).is_err());
         assert!(validate_ga(&json!({}), &[], &["sessions"], false).is_err());
-        let v = json!({"headers":[{"name":"ESTIMATED_EARNINGS","currencyCode":"TRY"}],"startDate":{"year":2026,"month":12,"day":1},"endDate":{"year":2026,"month":12,"day":1},"totalMatchedRows":"0"});
+        let v = json!({"headers":[{"name":"ESTIMATED_EARNINGS","type":"METRIC_CURRENCY","currencyCode":"TRY"}],"startDate":{"year":2026,"month":12,"day":1},"endDate":{"year":2026,"month":12,"day":1},"totalMatchedRows":"0"});
         assert!(validate_ad(&v, &[], &["ESTIMATED_EARNINGS"]).is_ok());
         assert!(parse_ad(&v, 0, 1).unwrap().is_empty());
         assert!(validate_ad(&v, &[], &["CLICKS"]).is_err());
@@ -434,6 +473,22 @@ pub fn ga_metadata(v: &Value) -> crate::quality::Metadata {
         zone: crate::quality::zone(m["timeZone"].as_str()),
         ..Default::default()
     };
+    for flag in ["subjectToThresholding", "dataLossFromOtherRow"] {
+        if m.get(flag).is_some_and(|v| !v.is_boolean()) {
+            out.partial = true;
+            out.notes.push(format!("GA4 kalite alanı geçersiz: {flag}"));
+        }
+    }
+    if m.get("samplingMetadatas").is_some_and(|v| !v.is_array())
+        || m.get("emptyReason").is_some_and(|v| !v.is_string())
+    {
+        out.partial = true;
+        out.notes.push("GA4 örnekleme veya boş rapor bilgisi geçersiz".into());
+    }
+    if m.get("schemaRestrictionResponse").is_some_and(|v| !v.is_object()) {
+        out.unknown_restriction = true;
+        out.partial = true;
+    }
     if m["subjectToThresholding"] == true {
         out.partial = true;
         out.notes.push("GA4 eşikleme uygulanmış".into());
@@ -466,6 +521,7 @@ pub fn ga_metadata(v: &Value) -> crate::quality::Metadata {
         }
     }
     if out.unknown_restriction {
+        out.partial = true;
         out.notes
             .push("GA4 kısıtlı metrik kimliği bilinmiyor; değerler gösterilmiyor".into());
     }
@@ -540,11 +596,18 @@ pub fn ad_metadata(v: &Value, zone: Option<String>, requested: Range) -> crate::
         m.notes
             .push("AdSense gerçekleşen tarih aralığı istenen aralıktan farklı".into());
     }
-    if let Some(w) = v["warnings"].as_array() {
-        if !w.is_empty() {
-            m.partial = true;
-            m.notes
-                .push(format!("AdSense {} kaynak uyarısı bildirdi", w.len()));
+    if let Some(warnings) = v.get("warnings") {
+        match warnings.as_array() {
+            Some(w) if w.iter().all(Value::is_string) => {
+                if !w.is_empty() {
+                    m.partial = true;
+                    m.notes.push(format!("AdSense {} kaynak uyarısı bildirdi", w.len()));
+                }
+            }
+            _ => {
+                m.partial = true;
+                m.notes.push("AdSense kaynak uyarısı şeması geçersiz".into());
+            }
         }
     }
     m
@@ -720,5 +783,55 @@ mod date_integrity_tests {
     fn extra_summary_cells_are_not_silently_shifted() {
         let value = json!({"totals":{"cells":[{"value":"1"},{"value":"2"},{"value":"3"}]}});
         assert!(parse_ad(&value, 0, 2).is_err());
+    }
+}
+
+#[cfg(test)]
+mod metadata_schema_regressions {
+    use super::*;
+
+    #[test]
+    fn malformed_quality_fields_do_not_authorize_comparison() {
+        for metadata in [
+            json!({"subjectToThresholding":"true"}),
+            json!({"dataLossFromOtherRow":1}),
+            json!({"samplingMetadatas":{}}),
+            json!({"emptyReason":7}),
+            json!({"schemaRestrictionResponse":"invalid"}),
+            json!({"schemaRestrictionResponse":{"activeMetricRestrictions":[{}]}}),
+        ] {
+            let mut metadata = metadata;
+            metadata["timeZone"] = json!("Europe/Istanbul");
+            let result = ga_metadata(&json!({"metadata":metadata}));
+            assert!(result.partial);
+            assert!(!crate::quality::comparable_periods(Some(&result), Some(&result)));
+        }
+        let m = ga_metadata(&json!({"metadata":{"schemaRestrictionResponse":42}}));
+        assert!(m.restricted("sessions"));
+    }
+
+    #[test]
+    fn adsense_summary_prefers_complete_row_and_rejects_malformed_cells() {
+        let good = json!({"rows":[{"cells":[{"value":"4.5"},{"value":"0.2"}]}],
+            "totals":{"cells":[{"value":"4.5"},{"value":""}]}});
+        assert_eq!(parse_ad(&good, 0, 2).unwrap()[&Vec::<String>::new()], vec![4.5, 0.2]);
+        assert!(parse_ad(&json!({"rows":[{"cells":{}}]}), 0, 2).is_err());
+        assert!(parse_ad(&json!({"totals":{"cells":"invalid"}}), 0, 2).is_err());
+        assert!(parse_ad(&json!({"rows":[{"cells":[]},{"cells":[]}]}), 0, 2).is_err());
+        assert!(parse_ad(&json!({}), 0, 2).unwrap().is_empty());
+    }
+
+    #[test]
+    fn adsense_header_type_is_bound_to_requested_metric() {
+        let mut value = json!({
+            "headers":[{"name":"DATE","type":"DIMENSION"},{"name":"PAGE_VIEWS_CTR","type":"METRIC_RATIO"}],
+            "startDate":{"year":2026,"month":12,"day":1},
+            "endDate":{"year":2026,"month":12,"day":1}
+        });
+        assert!(validate_ad(&value, &["DATE"], &["PAGE_VIEWS_CTR"]).is_ok());
+        value["headers"][1]["type"] = json!("METRIC_CURRENCY");
+        assert!(validate_ad(&value, &["DATE"], &["PAGE_VIEWS_CTR"]).is_err());
+        value["headers"][1].as_object_mut().unwrap().remove("type");
+        assert!(validate_ad(&value, &["DATE"], &["PAGE_VIEWS_CTR"]).is_err());
     }
 }

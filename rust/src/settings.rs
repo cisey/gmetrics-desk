@@ -7,7 +7,7 @@ use std::{
 };
 pub const NONE: &str = "(Yok)";
 pub const ALL: &str = "(Tüm hesap)";
-pub const MODES: [&str; 3] = ["Tümü", "Temiz trafik", "Direct / Unassigned"];
+pub const MODES: [&str; 3] = ["Tümü", "Temiz trafik", "Seçili kanallar"];
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
@@ -41,7 +41,7 @@ impl Default for Settings {
             mode: 0,
             excluded_channels: vec!["Direct".into(), "Unassigned".into()],
             remember: false,
-            reuse_python: true,
+            reuse_python: false,
             confirmed_mapping: None,
             theme_dark: false,
             output_dir: None,
@@ -232,5 +232,30 @@ mod ui_preference_regressions {
         assert_eq!(UiPreferences::load(&dir).unwrap(), Some(current));
         assert!(!dir.join("client_secret.json").exists());
         assert!(!dir.join("ayarlar.json").exists());
+    }
+}
+
+pub fn channel_filter_note(mode: usize, channels: &[String]) -> String {
+    let list = effective_channels(channels).join(", ");
+    match mode {
+        1 => format!("Hariç tutulan kanallar: {list}"),
+        2 => format!("Yalnız dahil edilen kanallar: {list}"),
+        _ => "Genel GA raporlarında kanal filtresi yok".into(),
+    }
+}
+
+#[cfg(test)]
+mod filter_label_tests {
+    use super::*;
+
+    #[test]
+    fn modes_describe_actual_filter_and_python_reuse_is_opt_in() {
+        let channels = vec!["Organic Search".into()];
+        assert_eq!(channel_filter_note(0, &channels), "Genel GA raporlarında kanal filtresi yok");
+        assert_eq!(channel_filter_note(1, &channels), "Hariç tutulan kanallar: Organic Search");
+        assert_eq!(channel_filter_note(2, &channels), "Yalnız dahil edilen kanallar: Organic Search");
+        assert!(channel_filter_note(2, &[]).contains("Direct, Unassigned"));
+        assert!(!Settings::default().reuse_python);
+        assert!(serde_json::from_str::<Settings>(r#"{"reuse_python":true}"#).unwrap().reuse_python);
     }
 }

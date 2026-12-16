@@ -513,7 +513,8 @@ impl eframe::App for Desk {
                 });
             });
             match self.range(){Ok((s,e))=>{ui.label(format!("{s} → {e}"));if self.cfg.compare{if let Some((ps,pe))=core::previous((s,e)){ui.small(format!("Önceki dönem: {ps} → {pe}"));}}}Err(e)=>{ui.colored_label(egui::Color32::RED,e);}}
-            ui.small(format!("Kanal bazlı ayrım (bot tespiti değil). Dışlanan: {}",settings::effective_channels(&self.cfg.excluded_channels).join(", ")));
+            ui.small(settings::channel_filter_note(self.cfg.mode,&self.cfg.excluded_channels));
+            ui.small(format!("Temiz/şüpheli özel raporlarının kanal ayrımı (bot tespiti değil): {}",settings::effective_channels(&self.cfg.excluded_channels).join(", ")));
             if self.busy==Busy::Fetch{
                 ui.horizontal(|ui|{
                     ui.add(egui::ProgressBar::new(self.done as f32/self.total.max(1) as f32).desired_width(260.).text(format!("{} / {}",self.done,self.total)));
