@@ -28,12 +28,10 @@ impl Settings{
         // The Python configuration is never overwritten.
         fs::create_dir_all(dir).map_err(|_|"Ayar klasörü oluşturulamadı")?;
         let path=dir.join("ayarlar-rust.json");
-        let tmp=dir.join("ayarlar-rust.json.tmp");
         let data=serde_json::to_vec_pretty(self).map_err(|_|"Ayarlar serileştirilemedi")?;
-        let mut f=fs::File::create(&tmp).map_err(|_|"Geçici ayar dosyası açılamadı")?;
-        f.write_all(&data).and_then(|_|f.sync_all()).map_err(|_|"Ayarlar yazılamadı")?;
-        drop(f);
-        fs::rename(&tmp,&path).map_err(|_|"Ayarlar kaydedilemedi".into())
+        let mut f=tempfile::Builder::new().prefix("ayarlar-rust-").suffix(".tmp").tempfile_in(dir).map_err(|_|"Geçici ayar dosyası açılamadı")?;
+        f.write_all(&data).and_then(|_|f.as_file().sync_all()).map_err(|_|"Ayarlar yazılamadı")?;
+        f.persist(&path).map(|_|()).map_err(|_|"Ayarlar kaydedilemedi".into())
     }
 }
 pub fn data_dir()->PathBuf{

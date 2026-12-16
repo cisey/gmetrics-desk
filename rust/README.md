@@ -37,3 +37,5 @@ Kaynaklar: https://developers.google.com/identity/protocols/oauth2/native-app ; 
 4. Windows Credential Manager ile isteğe bağlı kalıcı oturum, kayıt silme ve Python tokenını kullanmama seçenekleri eklendi. Windows dışı platformlarda yalnız bellekte oturum.
 
 5. GA4 sınırlı sayfalama ve yinelenen satır tespiti; raporlar arasında iptal ve kısmi Markdown etiketi; Windows önizleme paketi (EXE, SHA256, Cargo.lock, kabul testi belgesi). CI lock dosyası üretip kilitli derler; depo lock dosyası henüz eklenmedi. Gerçek Google hesabı, Windows kimlik deposu ve güncel derleme doğrulanmadan bitmiş kabul edilmez.
+
+6. Çevrimdışı sahte taşıyıcıyla 33 raporun yürütülmesi, cache istek sayıları, kısmi hata ve iptal testleri; Python davranışlarıyla karşılaştırmalı tarih, sayı, tablo, ayar ve çıktı testleri. Bozuk/tekrarlı API yanıtları hata olarak gösterilir. Ayar yazımı benzersiz geçici dosya ile atomik değiştirmeye geçirildi. Bu testler gerçek Google sunucusunu veya OAuth hesabını kullanmaz.

@@ -24,6 +24,10 @@ pub fn ga_body(dims:&[&str],mets:&[&str],rng:Range,prev:Option<Range>,mode:u8,ch
     v
 }
 fn list(v:&Value)->&[Value]{v.as_array().map(Vec::as_slice).unwrap_or(&[])}
+fn response_rows(v:&Value)->Result<&[Value],String>{
+    if !v.is_object()||v.get("error").is_some(){return Err("Geçersiz Google rapor yanıtı".into());}
+    match v.get("rows"){None=>Ok(&[]),Some(rows)=>rows.as_array().map(Vec::as_slice).ok_or_else(||"Google satır dizisi geçersiz".into())}
+}
 fn num(v:&Value)->Result<f64,String>{
     let parsed=v.as_f64().or_else(||v.as_str()?.parse().ok()).filter(|x|x.is_finite());
     parsed.ok_or_else(||"API sayısal değeri geçersiz".into())
@@ -34,14 +38,15 @@ fn fix_date(s:&str)->String{
 pub fn parse_ga(v:&Value,dims:&[&str],dual:bool)->Result<(Rows,Option<Rows>),String>{
     let idx=list(&v["dimensionHeaders"]).iter().position(|h|h["name"]=="dateRange").unwrap_or(dims.len());
     let mut cur=Rows::new();let mut prev=Rows::new();
-    for row in list(&v["rows"]){
+    for row in response_rows(v)?{
         let raw:Vec<_>=list(&row["dimensionValues"]).iter().map(|v|v["value"].as_str().unwrap_or("")).collect();
         let range=if dual{raw.get(idx).copied().ok_or("GA4 dateRange eksik")?}else{"cur"};
         let parts:Vec<_>=raw.iter().enumerate().filter(|(i,_)|!dual||*i!=idx).map(|(_,x)|*x).collect();
         if parts.len()!=dims.len(){return Err("GA4 boyut sayısı uyuşmuyor".into());}
         let key=dims.iter().zip(parts).map(|(d,x)|if *d=="date"{fix_date(x)}else{x.into()}).collect();
         let metrics=list(&row["metricValues"]).iter().map(|v|num(&v["value"])).collect::<Result<Vec<_>,_>>()?;
-        match range{"cur"|"date_range_0"=>{cur.insert(key,metrics);},"prev"|"date_range_1" if dual=>{prev.insert(key,metrics);},_=>return Err("Bilinmeyen GA4 dönem adı".into())}
+        let target=match range{"cur"|"date_range_0"=>&mut cur,"prev"|"date_range_1" if dual=>&mut prev,_=>return Err("Bilinmeyen GA4 dönem adı".into())};
+        if target.insert(key,metrics).is_some(){return Err("GA4 yinelenen boyut satırı".into());}
     }
     Ok((cur,dual.then_some(prev)))
 }
@@ -51,12 +56,12 @@ pub fn sc_body(dims:&[&str],rng:Range)->Value{
 }
 pub fn parse_sc(v:&Value,dims:&[&str])->Result<Rows,String>{
     let mut out=Rows::new();
-    for r in list(&v["rows"]){
+    for r in response_rows(v)?{
         let keys=list(&r["keys"]);
         if keys.len()!=dims.len(){return Err("SC boyut sayısı uyuşmuyor".into());}
         let key=dims.iter().zip(keys).map(|(d,k)|{let s=k.as_str().unwrap_or("");if *d=="country"{s.to_uppercase()}else{s.into()}}).collect();
         let metrics=["clicks","impressions","ctr","position"].iter().map(|m|num(&r[*m])).collect::<Result<Vec<_>,_>>()?;
-        out.insert(key,metrics);
+        if out.insert(key,metrics).is_some(){return Err("Search Console yinelenen boyut satırı".into());}
     }
     Ok(out)
 }
@@ -73,19 +78,20 @@ pub fn ad_query(dims:&[&str],mets:&[&str],rng:Range,site:Option<&str>,order_dim:
 }
 pub fn parse_ad(v:&Value,nd:usize,nm:usize)->Result<Rows,String>{
     let mut out=Rows::new();
+    let rows=response_rows(v)?;
     if nd==0{
         let totals=list(&v["totals"]["cells"]);
-        let cells=if totals.is_empty(){list(&v["rows"]).first().map(|r|list(&r["cells"])).unwrap_or(&[])}else{totals};
+        let cells=if totals.is_empty(){rows.first().map(|r|list(&r["cells"])).unwrap_or(&[])}else{totals};
         if !cells.is_empty(){
             if cells.len()<nm{return Err("AdSense metrik sayısı yetersiz".into());}
             out.insert(vec![],cells[cells.len()-nm..].iter().map(|c|num(&c["value"])).collect::<Result<Vec<_>,_>>()?);
         }
     }else{
-        for r in list(&v["rows"]){
+        for r in rows{
             let cells=list(&r["cells"]);
             if cells.len()!=nd+nm{return Err("AdSense sütun sayısı uyuşmuyor".into());}
             let key=cells[..nd].iter().map(|c|c["value"].as_str().unwrap_or("").to_owned()).collect();
-            out.insert(key,cells[nd..].iter().map(|c|num(&c["value"])).collect::<Result<Vec<_>,_>>()?);
+            if out.insert(key,cells[nd..].iter().map(|c|num(&c["value"])).collect::<Result<Vec<_>,_>>()?).is_some(){return Err("AdSense yinelenen boyut satırı".into());}
         }
     }
     Ok(out)

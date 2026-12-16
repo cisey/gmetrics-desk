@@ -45,7 +45,7 @@ pub struct Table { pub cols: Vec<Column>, pub rows: Vec<Vec<Cell>>, pub invert_d
 pub fn delta(c: f64,p: f64) -> Cell {
     if !c.is_finite() || !p.is_finite() { return Cell::Empty; }
     if p == 0.0 { if c == 0.0 { Cell::Empty } else { Cell::New } }
-    else { Cell::Number((c-p)/p.abs()*100.0) }
+    else { let change=(c-p)/p.abs()*100.0; if change.is_finite(){Cell::Number(change)}else{Cell::Empty} }
 }
 pub fn number(v:f64, decimals:usize, group:bool) -> String {
     if !v.is_finite() { return String::new(); }
@@ -71,7 +71,7 @@ pub fn format_cell(c:&Cell,k:Kind) -> String {
             Kind::Percent=>format!("%{}",number(*v*100.0,1,false)),
             Kind::Position=>number(*v,1,false),
             Kind::Delta=>format!("{}{}%",if *v>=0.0 {"+"}else{""},number(*v,1,false)),
-            Kind::Duration=>{let sec=v.round().max(0.0) as u64;
+            Kind::Duration=>{let sec=v.round_ties_even().max(0.0) as u64;
                 if sec>=3600 {format!("{}sa {}dk",sec/3600,(sec%3600)/60)}
                 else if sec>=60 {format!("{}dk {:02}sn",sec/60,sec%60)}
                 else {format!("{sec}sn")}},

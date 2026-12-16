@@ -22,3 +22,5 @@ Thumbs.db
 ayarlar-rust.json
 ayarlar-rust.json.tmp
 rust/target/
+
+ayarlar-rust-*.tmp

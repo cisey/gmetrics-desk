@@ -91,7 +91,7 @@ impl GoogleClient{
         for page in 0..20{
             body["startRow"]=serde_json::json!(page*5000);
             let req=self.http.post(url.clone()).json(&body);let v=self.send(req)?;
-            out.extend(google::parse_sc(&v,r.dims)?);
+            for (k,values) in google::parse_sc(&v,r.dims)?{if out.insert(k,values).is_some(){return Err("Search Console sayfalama sırasında yinelenen satır".into());}}
             if array(&v,"rows").len()<5000{return Ok(out);}
         }
         Err("Search Console satır sınırı; daha kısa dönem seçin".into())
@@ -100,7 +100,7 @@ impl GoogleClient{
         resource(account,"accounts/")?;
         let query=google::ad_query(r.dims,r.metrics,range,site,r.order_dim);
         let v=self.get(&format!("{ADS}/{account}/reports:generate"),&query)?;
-        if v["totalMatchedRows"].as_str().and_then(|s|s.parse::<usize>().ok()).unwrap_or(0)>array(&v,"rows").len() && !r.dims.is_empty(){return Err("AdSense raporu satır sınırını aştı".into());}
+        if v["totalMatchedRows"].as_u64().or_else(||v["totalMatchedRows"].as_str()?.parse().ok()).unwrap_or(0)>array(&v,"rows").len() as u64 && !r.dims.is_empty(){return Err("AdSense raporu satır sınırını aştı".into());}
         google::parse_ad(&v,r.dims.len(),r.metrics.len())
     }
 }
