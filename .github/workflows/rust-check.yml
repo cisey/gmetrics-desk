@@ -18,10 +18,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Resolve dependencies
+      - name: Require committed dependency lock
         shell: pwsh
         run: |
-          if (!(Test-Path Cargo.lock)) { cargo generate-lockfile; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+          if (!(Test-Path Cargo.lock)) { throw "Committed Cargo.lock is missing" }
       - uses: actions/cache@v4
         with:
           path: |
