@@ -134,8 +134,14 @@ pub fn combined(clean:&Rows,suspicious:&Rows,ad:&Rows)->Table {
     let keys:BTreeSet<_>=clean.keys().chain(suspicious.keys()).chain(ad.keys()).cloned().collect();
     let cols=vec![col("Tarih",Kind::Text),col("Temiz oturum (GA)",Kind::Int),col("Şüpheli oturum (GA)",Kind::Int),col("Sayfa görüntüleme (AdSense)",Kind::Int),col("Kazanç (AdSense)",Kind::Money),col("1000 temiz oturum başına kazanç",Kind::Money)];
     let rows=keys.into_iter().filter_map(|key| {
-        let date=key.first()?.clone(); let c=val(clean,&key,0); let b=val(suspicious,&key,0); let earn=val(ad,&key,0);let views=val(ad,&key,1);
-        Some(vec![Cell::Text(date),Cell::Number(c),Cell::Number(b),Cell::Number(views),Cell::Number(earn),if c==0.0{Cell::Empty}else{Cell::Number(earn/c*1000.0)}])
+        let date=key.first()?.clone();
+        let c=clean.get(&key).and_then(|v|v.first()).copied();
+        let b=suspicious.get(&key).and_then(|v|v.first()).copied();
+        let earn=ad.get(&key).and_then(|v|v.first()).copied();
+        let views=ad.get(&key).and_then(|v|v.get(1)).copied();
+        let cell=|v:Option<f64>|v.filter(|x|x.is_finite()).map(Cell::Number).unwrap_or(Cell::Empty);
+        let rpm=match(c,earn){(Some(c),Some(e)) if c>0.0=>cell(Some(e/c*1000.0)),_=>Cell::Empty};
+        Some(vec![Cell::Text(date),cell(c),cell(b),cell(views),cell(earn),rpm])
     }).collect();
     Table{cols,rows,..Default::default()}
 }
@@ -213,3 +219,10 @@ mod audit_tests{
         assert_eq!(t.rows[0][1],Cell::Empty);assert_eq!(t.rows[0][3],Cell::Empty);assert_eq!(t.rows[1][1],Cell::Text("0".into()));
     }
 }
+
+#[cfg(test)]
+mod combined_missing_tests{use super::*;#[test]fn absent_daily_source_is_blank(){
+    let clean=Rows::from([(vec!["2026-12-01".into()],vec![200.])]);
+    let t=combined(&clean,&Rows::new(),&Rows::new());
+    assert_eq!(t.rows[0][1],Cell::Number(200.));assert_eq!(t.rows[0][4],Cell::Empty);assert_eq!(t.rows[0][5],Cell::Empty);
+}}

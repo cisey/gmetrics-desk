@@ -34,9 +34,9 @@ fn split_daily_table(clean:&Rows,bot:&Rows)->Table{
 fn split_summary_table(r:&Report,all:&Rows,clean:&Rows,bot:&Rows,prev:Option<&Rows>)->Table{
     let mut t=Table{cols:vec![col("Metrik",Kind::Text),col("Temiz",Kind::Text),col("Şüpheli (Direct/Unassigned)",Kind::Text),col("Toplam",Kind::Text)],..Default::default()};
     if prev.is_some(){t.cols.extend([col("Temiz (önceki dönem)",Kind::Text),col("Temiz değişim",Kind::Delta)]);}
-    for (i,m) in r.metrics.iter().enumerate(){let (label,k)=metric(m);let c=num(clean,&[],i);
-        let mut row=vec![Cell::Text(label.into()),Cell::Text(core::format_cell(&Cell::Number(c),k)),Cell::Text(core::format_cell(&Cell::Number(num(bot,&[],i)),k)),Cell::Text(core::format_cell(&Cell::Number(num(all,&[],i)),k))];
-        if let Some(p)=prev{let p=num(p,&[],i);row.extend([Cell::Text(core::format_cell(&Cell::Number(p),k)),core::delta(c,p)]);}
+    for (i,m) in r.metrics.iter().enumerate(){let (label,k)=metric(m);let c=core::metric_cell(clean,&[],i,k);
+        let mut row=vec![Cell::Text(label.into()),core::display_cell(&c,k),core::display_cell(&core::metric_cell(bot,&[],i,k),k),core::display_cell(&core::metric_cell(all,&[],i,k),k)];
+        if let Some(p)=prev{let p=core::metric_cell(p,&[],i,k);row.extend([core::display_cell(&p,k),core::cell_delta(&c,&p)]);}
         t.rows.push(row);t.row_invert.push(matches!(label,"Hemen çıkma"|"Ort. sıra"));
     }
     t

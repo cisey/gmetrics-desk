@@ -14,7 +14,7 @@ fn safe(s:&str)->String{
 }
 fn esc(s:&str)->String{s.replace(['\r','\n']," ")}
 pub const SC_NOTE:&str="Search Console, API sınırları nedeniyle tüm sorgu/sayfa satırlarını garanti etmez; toplamlar ayrıntı satırlarının toplamından farklı olabilir.";
-pub const COMBO_NOTE:&str="GA4 ve AdSense günlük verileri kendi saat dilimlerine göre döner; birleşik raporda aynı takvim günü eşleştirilir. Kaynakların saat dilimi ve site kapsamını doğrulayın.";
+pub const COMBO_NOTE:&str="GA4 ve AdSense günlük verileri kendi saat dilimlerine göre döner; birleşik raporda aynı takvim günü eşleştirilir. Kaynakların saat dilimi ve site kapsamını doğrulayın. Günlük kaynak satırı yoksa ilgili hücre boş bırakılır.";
 pub const ALL_AD_NOTE:&str="AdSense tüm hesap seçili: Birleşik gelir raporu, GA4 sitesinden farklı sitelerin kazancını da içerebilir.";
 pub fn caveats(cfg:&Settings)->Vec<&'static str>{
     let mut notes=vec![];

@@ -49,3 +49,5 @@ API kaynakları: https://developers.google.com/webmaster-tools/v1/searchanalytic
 9. Cargo.lock gerçek Cargo çıktısından depoya eklendi (862f15f). CI artık kilit dosyası olmadan devam etmez; geçici lock capture iş akışı kaldırıldı. Kilitli son Windows derlemesi ve gerçek hesap kabul testi henüz doğrulanmadı.
 
 10. Kod incelemesi: önceki GA4 seçimine ait SC/AdSense sitesinin yanlışlıkla kalması önlendi; birden fazla aday varsa otomatik seçim yapılmaz, AdSense eşleşmezse site veya tüm hesap açıkça seçilmelidir. Boş ortalama/oran/sıra değerleri sıfır olarak gösterilmez (normal rapor tabloları). Ekrandaki rapor kaynakları gösterilir; bağlantı kesilince bellekteki tablolar temizlenir, önceden kaydedilen dosyalar korunur. Gerçek hesap ve fiziksel Windows GUI testi hâlâ gerekli. Bu, geliştirici kod incelemesidir, bağımsız dış denetim değildir.
+
+11. Temiz/şüpheli özetinde eksik ortalama/oranlar boş gösterilir. AD+GA günlük birleşimde eksik kaynak satırları ve hesaplanamayan 1000 oturum başına gelir boş bırakılır; eksik kazanç yanlışlıkla sıfır gelir sayılmaz. Bu, Python'daki varsayılan sıfır doldurma davranışından bilinçli doğruluk farkıdır.
