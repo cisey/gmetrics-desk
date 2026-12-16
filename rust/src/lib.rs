@@ -7,3 +7,4 @@ pub mod engine;
 pub mod settings;
 pub mod export;
 pub mod worker;
+pub mod credential;

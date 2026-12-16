@@ -21,7 +21,7 @@ fn sc_url(site:&str)->Result<Url,String>{
     url.path_segments_mut().map_err(|_|"Search Console URL hatası")?.pop_if_empty().push(site).push("searchAnalytics").push("query");Ok(url)
 }
 impl GoogleClient{
-    pub fn connect(secret:&Path,old_token:Option<&Path>)->Result<Self,String>{let http=auth::http_client()?;let session=auth::connect(&http,secret,old_token)?;Ok(Self{http,session})}
+    pub fn connect(secret:&Path,old_token:Option<&Path>,remember:bool)->Result<(Self,Vec<String>),String>{let http=auth::http_client()?;let (session,warnings)=auth::connect(&http,secret,old_token,remember)?;Ok((Self{http,session},warnings))}
     fn send(&mut self,request:RequestBuilder)->Result<Value,String>{
         let token=self.session.token(&self.http)?;
         let response=request.bearer_auth(token).send().map_err(|_|"Google API ağ isteği başarısız".to_owned())?;

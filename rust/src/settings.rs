@@ -8,10 +8,10 @@ pub const MODES:[&str;3]=["Tümü","Temiz trafik","Direct / Unassigned"];
 #[serde(default)]
 pub struct Settings{
     pub prop:String,pub site:String,pub ad:String,pub ad_site:String,
-    pub range:String,pub start:String,pub end:String,pub compare:bool,pub mode:usize,pub excluded_channels:Vec<String>,
+    pub range:String,pub start:String,pub end:String,pub compare:bool,pub mode:usize,pub excluded_channels:Vec<String>,pub remember:bool,pub reuse_python:bool,
 }
 impl Default for Settings{
-    fn default()->Self{Self{prop:NONE.into(),site:NONE.into(),ad:NONE.into(),ad_site:ALL.into(),range:"Son 7 gün".into(),start:String::new(),end:String::new(),compare:true,mode:0,excluded_channels:vec!["Direct".into(),"Unassigned".into()]}}
+    fn default()->Self{Self{prop:NONE.into(),site:NONE.into(),ad:NONE.into(),ad_site:ALL.into(),range:"Son 7 gün".into(),start:String::new(),end:String::new(),compare:true,mode:0,excluded_channels:vec!["Direct".into(),"Unassigned".into()],remember:false,reuse_python:true}}
 }
 impl Settings{
     pub fn load(dir:&Path)->(Self,Option<String>){

@@ -1,4 +1,4 @@
-//! Installed-app OAuth. Tokens remain in memory; existing Python token may be read but never written.
+//! Installed-app OAuth. Optional Windows Credential Manager storage; Python token is never written.
 use crate::google::SCOPES;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::{rngs::OsRng,RngCore};
@@ -18,7 +18,7 @@ struct SecretFile {installed:Installed}
 struct OldToken {client_id:String,refresh_token:String,#[serde(default)] scopes:Vec<String>}
 #[derive(Deserialize)]
 struct TokenResponse {access_token:String,refresh_token:Option<String>,expires_in:Option<u64>,scope:Option<String>}
-pub struct Session {config:Installed,access:String,refresh:Option<String>,expires:Instant}
+pub struct Session {config:Installed,access:String,refresh:Option<String>,expires:Instant,remember:bool}
 fn random()->String{let mut bytes=[0u8;32];OsRng.fill_bytes(&mut bytes);URL_SAFE_NO_PAD.encode(bytes)}
 fn sufficient<'a>(scopes:impl Iterator<Item=&'a str>)->bool{
     let scopes:Vec<_>=scopes.collect();SCOPES.iter().all(|s|scopes.contains(s))
@@ -36,14 +36,19 @@ fn refresh(http:&Client,c:&Installed,r:&str)->Result<TokenResponse,String>{
 }
 impl Session{
     fn new(config:Installed,t:TokenResponse,old:Option<String>)->Self{
-        Self{config,access:t.access_token,refresh:t.refresh_token.or(old),expires:Instant::now()+Duration::from_secs(t.expires_in.unwrap_or(3600).min(86400).saturating_sub(60))}
+        Self{config,access:t.access_token,refresh:t.refresh_token.or(old),expires:Instant::now()+Duration::from_secs(t.expires_in.unwrap_or(3600).min(86400).saturating_sub(60)),remember:false}
     }
     pub fn token(&mut self,http:&Client)->Result<&str,String>{
         if Instant::now()>=self.expires{
             let r=self.refresh.as_deref().ok_or("Oturum süresi doldu. Yeniden bağlanın.")?;
             let t=refresh(http,&self.config,r)?;
             self.access=t.access_token;
-            if t.refresh_token.is_some(){self.refresh=t.refresh_token;}
+            if let Some(new)=t.refresh_token{
+                self.refresh=Some(new);
+                if self.remember{
+                    crate::credential::store(&self.config.client_id,self.refresh.as_deref().unwrap_or(""))?;
+                }
+            }
             self.expires=Instant::now()+Duration::from_secs(t.expires_in.unwrap_or(3600).min(86400).saturating_sub(60));
         }
         Ok(&self.access)
@@ -52,13 +57,34 @@ impl Session{
 pub fn http_client()->Result<Client,String>{
     Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(45)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|"HTTP istemcisi başlatılamadı".into())
 }
-pub fn connect(http:&Client,secret:&Path,old_token:Option<&Path>)->Result<Session,String>{
+fn load_config(secret:&Path)->Result<Installed,String>{
     let data=fs::read(secret).map_err(|_|"client_secret.json bulunamadı veya okunamadı".to_owned())?;
     let config=serde_json::from_slice::<SecretFile>(&data).map_err(|_|"Masaüstü OAuth istemci JSON dosyası gerekli".to_owned())?.installed;
     if config.client_id.is_empty()||config.client_secret.is_empty(){return Err("OAuth istemci bilgisi eksik".into());}
+    Ok(config)
+}
+pub fn forget(secret:&Path)->Result<(),String>{crate::credential::forget(&load_config(secret)?.client_id)}
+fn remembered(mut session:Session,remember:bool,mut warnings:Vec<String>)->(Session,Vec<String>){
+    if remember && crate::credential::available(){
+        if let Some(r)=session.refresh.as_deref(){
+            match crate::credential::store(&session.config.client_id,r){Ok(())=>session.remember=true,Err(e)=>warnings.push(e)}
+        }else{warnings.push("Google yenileme anahtarı vermedi; oturum hatırlanamayacak".into());}
+    }
+    (session,warnings)
+}
+pub fn connect(http:&Client,secret:&Path,old_token:Option<&Path>,remember:bool)->Result<(Session,Vec<String>),String>{
+    let config=load_config(secret)?;
+    let mut warnings=vec![];
+    if remember && crate::credential::available(){
+        match crate::credential::read(&config.client_id){
+            Ok(Some(r))=>if let Ok(t)=refresh(http,&config,&r){return Ok(remembered(Session::new(config,t,Some(r)),true,warnings));},
+            Ok(None)=>{},
+            Err(e)=>warnings.push(e),
+        }
+    }
     if let Some(old)=old_token.and_then(|p|fs::read(p).ok()).and_then(|b|serde_json::from_slice::<OldToken>(&b).ok()){
         if old.client_id==config.client_id && !old.refresh_token.is_empty() && sufficient(old.scopes.iter().map(String::as_str)){
-            if let Ok(t)=refresh(http,&config,&old.refresh_token){return Ok(Session::new(config,t,Some(old.refresh_token)));}
+            if let Ok(t)=refresh(http,&config,&old.refresh_token){return Ok(remembered(Session::new(config,t,Some(old.refresh_token)),remember,warnings));}
         }
     }
     let listener=TcpListener::bind(("127.0.0.1",0)).map_err(|_|"Yerel OAuth bağlantı noktası açılamadı")?;
@@ -87,7 +113,7 @@ pub fn connect(http:&Client,secret:&Path,old_token:Option<&Path>)->Result<Sessio
         }
     };
     let t=exchange(http,&[("grant_type","authorization_code"),("client_id",&config.client_id),("client_secret",&config.client_secret),("code",&code),("redirect_uri",&redirect),("code_verifier",&verifier)])?;
-    Ok(Session::new(config,t,None))
+    Ok(remembered(Session::new(config,t,None),remember,warnings))
 }
 fn reply(s:&mut TcpStream,ok:bool){
     let body=if ok{"GMetrics Desk: Browser response received. Return to the app."}else{"GMetrics Desk: Invalid or denied response."};

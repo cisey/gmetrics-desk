@@ -40,7 +40,7 @@ impl Desk{
     }
     fn poll(&mut self){
         loop{match self.worker.events.try_recv(){
-            Ok(Event::Connected(r))=>{self.resources=r;self.connected=true;self.validate_choices();self.busy=Busy::Idle;self.status=if self.resources.warnings.is_empty(){"Google bağlantısı hazır.".into()}else{self.resources.warnings.join(" · ")};}
+            Ok(Event::Connected(r))=>{self.resources=r;self.connected=true;self.validate_choices();self.busy=Busy::Idle;self.status=if self.resources.warnings.is_empty(){"Google bağlantısı hazır.".into()}else{self.resources.warnings.join(" · ")};if let Err(e)=self.cfg.save(&PathBuf::from(&self.dir)){self.status.push_str(&format!(" · {e}"));}}
             Ok(Event::Report(r))=>{let key=export::title(&r.report);let first=self.selected.is_none()&&r.result.is_ok();let refresh=self.selected.as_ref()==Some(&key);self.tables.insert(key.clone(),r.result);self.done+=1;if first{self.selected=Some(key);self.source=match r.report.source{Source::Ga=>0,Source::Search=>1,Source::Ads=>2,Source::Combined=>3};self.sort=None;self.reorder();}else if refresh{self.reorder();}}
             Ok(Event::Finished)=>{self.busy=Busy::Idle;let failures=self.tables.values().filter(|t|t.is_err()).count();self.status=format!("{} rapor hazır · {} hata",self.tables.len()-failures,failures);}
             Ok(Event::Failed(e))=>{if self.busy==Busy::Connect{self.connected=false;}self.busy=Busy::Idle;self.status=e;}
@@ -89,12 +89,29 @@ impl eframe::App for Desk{
                 if ui.add_enabled(idle&&self.worker_alive,egui::Button::new(if self.connected{"Bağlantıyı kes"}else{"Google'a bağlan"})).clicked(){
                     if self.connected{self.send(Command::Disconnect,Busy::Disconnect);}else{
                         let dir=PathBuf::from(&self.dir);
-                        if dir.join("client_secret.json").is_file(){let (cfg,warning)=Settings::load(&dir);if cfg.prop!=NONE||dir.join("ayarlar-rust.json").exists()||dir.join("ayarlar.json").exists(){self.cfg=cfg;}self.status=warning.unwrap_or_else(||"Google bağlantısı açılıyor…".into());self.send(Command::Connect(dir),Busy::Connect);}
+                        if dir.join("client_secret.json").is_file(){let remember=self.cfg.remember;let reuse_python=self.cfg.reuse_python;
+                            let (cfg,warning)=Settings::load(&dir);if cfg.prop!=NONE||dir.join("ayarlar-rust.json").exists()||dir.join("ayarlar.json").exists(){self.cfg=cfg;}
+                            self.cfg.remember=remember;self.cfg.reuse_python=reuse_python;
+                            self.status=warning.unwrap_or_else(||"Google bağlantısı açılıyor…".into());
+                            self.send(Command::Connect{dir,remember,reuse_python},Busy::Connect);}
                         else{self.status="Seçilen klasörde client_secret.json bulunamadı.".into();}
                     }
                 }
             });
-            ui.add_enabled_ui(idle&&!self.connected,|ui|{ui.horizontal(|ui|{ui.label("Kimlik / ayar klasörü");ui.add(egui::TextEdit::singleline(&mut self.dir).desired_width(420.));});});
+            ui.add_enabled_ui(idle&&!self.connected,|ui|{
+                ui.horizontal(|ui|{ui.label("Kimlik / ayar klasörü");ui.add(egui::TextEdit::singleline(&mut self.dir).desired_width(420.));});
+                ui.horizontal_wrapped(|ui|{
+                    ui.checkbox(&mut self.cfg.reuse_python,"Eski Python oturumunu kullan");
+                    if gmetrics_desk::credential::available(){
+                        ui.checkbox(&mut self.cfg.remember,"Windows'ta oturumu hatırla");
+                        if ui.button("Kayıtlı Rust oturumunu sil").clicked(){
+                            self.status=match gmetrics_desk::auth::forget(&PathBuf::from(&self.dir).join("client_secret.json")){
+                                Ok(())=>{self.cfg.remember=false;match self.cfg.save(&PathBuf::from(&self.dir)){Ok(())=>"Windows'taki Rust oturumu silindi. Python tokenı değiştirilmedi.".into(),Err(e)=>format!("Oturum silindi; {e}")}},Err(e)=>e
+                            };
+                        }
+                    }
+                });
+            });
             ui.separator();
             ui.add_enabled_ui(idle&&self.connected,|ui|{
                 ui.horizontal_wrapped(|ui|{
