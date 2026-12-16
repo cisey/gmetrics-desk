@@ -1,0 +1,4 @@
+# MSVC deterministic linking; do not post-process or rewrite release executables.
+# Keep the PDB reference relative instead of embedding a build machine path.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "link-arg=/Brepro", "-C", "link-arg=/PDBALTPATH:%_PDB%"]

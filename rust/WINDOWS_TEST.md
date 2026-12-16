@@ -57,3 +57,6 @@ Depodaki `rust/tests/verify_package.py` ile ZIP'i açmadan kontrol etmek mümkü
     python verify_package.py gmetrics-desk-rust-preview-windows.zip --commit TAM_40_HANELI_COMMIT --zip-sha256 ZIP_SHA256
 
 Araç ZIP/EXE hash'i, kesin beş üyeli liste, commit, CRC ve x64 PE32+ başlığını kontrol eder; dosya çıkartmaz veya EXE çalıştırmaz. İç manifest tek başına kaynağı ispatlamaz. Bu kontrol Authenticode, antivirüs, normal pencere veya canlı Google testi yerine geçmez. Python kurmak uygulamayı çalıştırmak için gerekli değildir.
+
+
+MSVC hedefi için deterministik linker ayarı `rust/.cargo/config.toml` dosyasındadır. Temiz build karşılaştırması ham EXE hash'lerini ölçer; farklı hash başarısız kabul edilir. Bu ayar farklı Windows makinelerinde birebir üretimi veya Authenticode imzasını garanti etmez.

@@ -74,3 +74,5 @@ Denetim 5: GMD-13/14/17 — sabit Rust sürümü, CI action SHA'ları, Windows r
 İsteğe bağlı çevrimdışı paket doğrulayıcı: `rust/tests/verify_package.py` (Python standart kütüphanesi). ZIP ve commit için dışarıdan beklenen kimlik değerlerini kullanır; EXE'yi çalıştırmaz. Windows CI gerçek paket klasörünü ve olumsuz örnekleri kontrol eder. Kullanım WINDOWS_TEST.md içinde.
 
 33 raporun tanım eşdeğerliği için `python rust/tests/check_inventory.py` çalıştırılabilir (Python ve Rust geliştirme araçları gerekir). Derlenmiş Rust tanımları ile Python config ve günlük özel raporun gerçek metrik override'ı karşılaştırılır. Bu, canlı Google değerlerinin eşitliği anlamına gelmez.
+
+2282ad5: 84 Rust, 12 temel Python, 5 paket doğrulama testi, 4 mutasyon, 33/33 tanım karşılaştırması, strict kalite ve Windows paket başarılı. İki temiz EXE'nin 24 baytlık farkı COFF/debug metadata'sında gözlendi. Deterministik MSVC link ayarı eklendi ve ham EXE eşitliği yeni temiz build işinde zorunlu; sonuç henüz doğrulanmadı.

@@ -50,3 +50,5 @@ Referanslar: ilk denetim 8e4d9fb, ikinci denetim 3ecd402 (Dot), Python main 39d5
 4e6ecc3 tüm CI başarılı, 80 Rust/12 Python/5 paket testi/4 mutasyon. 1e3bdd9 biçim düzeltmesi uygulandı. Derlenmiş 33 rapor tanımını Python referansıyla otomatik karşılaştıran CI kapısı eklendi; canlı değer doğruluğu ayrıdır. Yeni CI ve iki temiz build bekleniyor.
 
 GMD-13: 6526895 iki temiz build ve self-test başarılı fakat SHA256 farklı (49763326823, artifact 16981937469); bit eşitliği sağlanmadı. PE bölüm/debug tanısı ve dört negatif/pozitif fixture eklendi. Sonraki iş sonucu bekleniyor. Bu bulgu kapatılmadı.
+
+2282ad5: tüm normal CI yeşil, 84 Rust/12 Python/5 paket testi/4 mutasyon, 33/33 derlenmiş tanım. Ayrı temiz build tanısı 24 bayt farkı, eşit .text ve diğer bölüm hash'leri (yalnız .rdata farklı), COFF/debug zaman damgaları ve farklı PDB GUID gösteriyor. MSVC /Brepro ve göreli PDB ayarı eklendi; yeni gate ham eşitlik gerektirir, EXE değiştirilmez, başarısızlıkta kanıt korunur. Son SHA henüz doğrulanmadı; fiziksel kabul ayrı.

@@ -2,7 +2,7 @@ name: Rust clean Windows build comparison
 on:
   push:
     branches: [rust-migration]
-    paths: ['.github/workflows/rust-reproducibility.yml', 'rust/Cargo.lock', 'rust/Cargo.toml', 'rust/tests/compare_builds.py', 'rust/tests/test_compare_builds.py']
+    paths: ['.github/workflows/rust-reproducibility.yml', 'rust/Cargo.lock', 'rust/Cargo.toml', 'rust/tests/compare_builds.py', 'rust/tests/test_compare_builds.py', 'rust/.cargo/config.toml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -50,6 +50,7 @@ jobs:
             first_sha256 = $hashes[0]
             second_sha256 = $hashes[1]
             identical = $equal
+            linker_config_sha256 = (Get-FileHash .cargo/config.toml -Algorithm SHA256).Hash.ToLower()
             scope = 'Same runner and target path; not independent machines or signed builds'
           }
           $report | ConvertTo-Json | Tee-Object -FilePath (Join-Path $evidence 'clean-build-comparison.json')
@@ -59,7 +60,9 @@ jobs:
           python tests/compare_builds.py (Join-Path $evidence 'build-1.exe') (Join-Path $evidence 'build-2.exe') --output (Join-Path $evidence 'pe-differences.json')
           if ($LASTEXITCODE -ne 0) { throw "PE diagnostics failed" }
           Remove-Item (Join-Path $evidence 'build-1.exe'), (Join-Path $evidence 'build-2.exe') -Force
+          if (!$equal) { throw "Raw EXE hashes differ; reproducibility gate failed" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() }}
         with:
           name: clean-windows-build-evidence
           path: |
