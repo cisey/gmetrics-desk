@@ -82,6 +82,20 @@ pub fn format_cell(c:&Cell,k:Kind) -> String {
 fn col(label:&str,kind:Kind)->Column { Column{label:label.into(),kind} }
 fn val(rows:&Rows,key:&[String],i:usize)->f64 { rows.get(key).and_then(|r|r.get(i)).copied().unwrap_or(0.0) }
 fn invert(label:&str)->bool { matches!(label,"Hemen çıkma"|"Ort. sıra") }
+// Missing counts can be zero; averages and ratios cannot be inferred from absent rows.
+pub fn metric_cell(rows:&Rows,key:&[String],i:usize,kind:Kind)->Cell{
+    match rows.get(key).and_then(|r|r.get(i)).copied(){
+        Some(v) if v.is_finite()=>Cell::Number(v),
+        None if matches!(kind,Kind::Int|Kind::Money)=>Cell::Number(0.),
+        _=>Cell::Empty,
+    }
+}
+pub fn cell_delta(c:&Cell,p:&Cell)->Cell{
+    match (c,p){(Cell::Number(c),Cell::Number(p))=>delta(*c,*p),_=>Cell::Empty}
+}
+pub fn display_cell(c:&Cell,kind:Kind)->Cell{
+    if matches!(c,Cell::Empty){Cell::Empty}else{Cell::Text(format_cell(c,kind))}
+}
 pub fn compose(labels:&[&str], specs:&[(&str,Kind)], current:&Rows, prev:Option<&Rows>, order_dim:bool)->Table {
     let mut t=Table::default();
     if specs.is_empty() {return t;}
@@ -89,9 +103,9 @@ pub fn compose(labels:&[&str], specs:&[(&str,Kind)], current:&Rows, prev:Option<
         t.cols=vec![col("Metrik",Kind::Text),col("Bu dönem",Kind::Text)];
         if prev.is_some() {t.cols.extend([col("Önceki dönem",Kind::Text),col("Değişim",Kind::Delta)]);}
         for (i,(label,kind)) in specs.iter().enumerate() {
-            let c=val(current,&[],i);
-            let mut row=vec![Cell::Text(label.to_string()),Cell::Text(format_cell(&Cell::Number(c),*kind))];
-            if let Some(p)=prev {let p=val(p,&[],i); row.extend([Cell::Text(format_cell(&Cell::Number(p),*kind)),delta(c,p)]);}
+            let c=metric_cell(current,&[],i,*kind);
+            let mut row=vec![Cell::Text(label.to_string()),display_cell(&c,*kind)];
+            if let Some(p)=prev {let p=metric_cell(p,&[],i,*kind); row.extend([display_cell(&p,*kind),cell_delta(&c,&p)]);}
             t.rows.push(row); t.row_invert.push(invert(label));
         }
         return t;
@@ -109,8 +123,8 @@ pub fn compose(labels:&[&str], specs:&[(&str,Kind)], current:&Rows, prev:Option<
     }
     for key in keys {
         let mut row:Vec<_>=key.iter().cloned().map(Cell::Text).collect();
-        row.extend((0..specs.len()).map(|i|Cell::Number(val(current,&key,i))));
-        if let Some(p)=prev {let p=val(p,&key,0);row.extend([Cell::Number(p),delta(val(current,&key,0),p)]);}
+        row.extend((0..specs.len()).map(|i|metric_cell(current,&key,i,specs[i].1)));
+        if let Some(p)=prev {let p=metric_cell(p,&key,0,specs[0].1);let c=metric_cell(current,&key,0,specs[0].1);let change=cell_delta(&c,&p);row.extend([p,change]);}
         t.rows.push(row);
     }
     t.invert_delta=invert(specs[0].0);
@@ -179,4 +193,23 @@ mod tests {
  #[test] fn matching(){let s=vec!["https://example.org/".into(),"sc-domain:gezirehberi.com".into()];assert_eq!(match_site("Gezi Rehberi GA4 (123)",&s),Some("sc-domain:gezirehberi.com"));}
  #[test] fn combine(){let k=vec!["2024-01-01".into()];let c=Rows::from([(k.clone(),vec![200.])]);let a=Rows::from([(k,vec![5.,80.])]);assert_eq!(combined(&c,&Rows::new(),&a).rows[0][5],Cell::Number(25.));}
  #[test] fn safe_csv(){let t=Table{cols:vec![col("Sayfa",Kind::Text)],rows:vec![vec![Cell::Text("=1+1".into())]],..Default::default()};let mut bytes=vec![];write_csv(&mut bytes,&t).unwrap();assert!(bytes.starts_with(&[0xef,0xbb,0xbf]));assert!(String::from_utf8(bytes).unwrap().contains("'=1+1"));}
+}
+
+// Conservative auto-match used by UI: a single distinct candidate must match.
+pub fn unique_site_match<'a>(hint:&str,candidates:&'a [String])->Option<&'a str>{
+    let matched:Vec<&str>=candidates.iter().filter(|c|match_site(hint,std::slice::from_ref(*c)).is_some()).map(String::as_str).collect();
+    if matched.len()==1{Some(matched[0])}else{None}
+}
+#[cfg(test)]
+mod audit_tests{
+    use super::*;
+    #[test]fn ambiguous_match_requires_manual_selection(){
+        let sites=vec!["sc-domain:example.com".into(),"https://blog.example.com/".into()];
+        assert_eq!(unique_site_match("Example GA4 (123)",&sites),None);
+        assert_eq!(unique_site_match("Example GA4 (123)",&sites[..1]),Some("sc-domain:example.com"));
+    }
+    #[test]fn missing_average_is_not_zero(){
+        let t=compose(&[],&[("Ort. sıra",Kind::Position),("Tıklama",Kind::Int)],&Rows::new(),Some(&Rows::from([(vec![],vec![3.,8.])])),false);
+        assert_eq!(t.rows[0][1],Cell::Empty);assert_eq!(t.rows[0][3],Cell::Empty);assert_eq!(t.rows[1][1],Cell::Text("0".into()));
+    }
 }

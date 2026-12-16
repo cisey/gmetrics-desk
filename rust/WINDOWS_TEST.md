@@ -26,3 +26,5 @@ Ek çevrimdışı kontrol (PowerShell):
 0 başarılıdır. Bu kontrol gerçek OAuth veya pencere davranışını test etmez. Search Console ayrıntı satırları eksik olabilir; AD+GA için her iki kaynağın saat dilimini ve AdSense site kapsamını doğrulayın.
 
 Yeni paketlerde BUILD_COMMIT.txt dosyası derlenen kaynak commit'ini gösterir. Test sonucu bildirirken bu kimliği ekleyin.
+
+Ek denetim: farklı GA4 mülkleri arasında geçiş yapın; eski SC/AdSense sitesi sessizce kalmamalı. Birden fazla adayda manuel seçim beklenir. AdSense site eşleşmezse açıkça site veya tüm hesap seçin. Bağlantı kesilince ekrandaki raporlar temizlenir; önceden dışa aktarılmış dosyalar silinmez.

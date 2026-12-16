@@ -28,12 +28,15 @@ fn cmp(a:&Cell,b:&Cell)->Ordering{
 }
 impl Desk{
     fn domains(&self)->Vec<String>{self.resources.accounts.get(&self.cfg.ad).and_then(|id|self.resources.ad_sites.get(id)).cloned().unwrap_or_default()}
-    fn auto_ad(&mut self,hint:&str){if let Some(s)=core::match_site(hint,&self.domains()){self.cfg.ad_site=s.into();}}
+    fn auto_ad(&mut self,hint:&str){
+        self.cfg.ad_site=if self.cfg.ad==NONE{ALL.into()}else{core::unique_site_match(hint,&self.domains()).unwrap_or(NONE).into()};
+    }
     fn validate_choices(&mut self){
         if !self.resources.properties.contains_key(&self.cfg.prop){self.cfg.prop=NONE.into();}
         if !self.resources.sites.contains(&self.cfg.site){self.cfg.site=NONE.into();}
         if !self.resources.accounts.contains_key(&self.cfg.ad){self.cfg.ad=NONE.into();}
-        if !self.domains().contains(&self.cfg.ad_site){self.cfg.ad_site=ALL.into();}
+        if self.cfg.ad==NONE{self.cfg.ad_site=ALL.into();}
+        else if self.cfg.ad_site!=ALL&&!self.domains().contains(&self.cfg.ad_site){self.cfg.ad_site=NONE.into();}
     }
     fn send(&mut self,cmd:Command,busy:Busy){
         if self.worker.commands.send(cmd).is_ok(){self.busy=busy;}else{self.worker_alive=false;self.busy=Busy::Idle;self.connected=false;self.status="Arka plan işçisi kapandı; uygulamayı yeniden açın.".into();}
@@ -44,13 +47,14 @@ impl Desk{
             Ok(Event::Report(r))=>{let key=export::title(&r.report);let first=self.selected.is_none()&&r.result.is_ok();let refresh=self.selected.as_ref()==Some(&key);self.tables.insert(key.clone(),r.result);self.done+=1;if first{self.selected=Some(key);self.source=match r.report.source{Source::Ga=>0,Source::Search=>1,Source::Ads=>2,Source::Combined=>3};self.sort=None;self.reorder();}else if refresh{self.reorder();}}
             Ok(Event::Finished{complete})=>{self.busy=Busy::Idle;self.cancel_requested=false;if let Some(s)=self.snapshot.as_mut(){s.complete=complete;}let failures=self.tables.values().filter(|t|t.is_err()).count();self.status=format!("{}{} rapor hazır · {} hata",if complete{""}else{"Durduruldu · "},self.tables.len()-failures,failures);}
             Ok(Event::Failed(e))=>{if self.busy==Busy::Connect{self.connected=false;}self.busy=Busy::Idle;self.status=e;}
-            Ok(Event::Disconnected)=>{self.connected=false;self.resources=Resources::default();self.busy=Busy::Idle;self.status="Google bağlantısı kapatıldı.".into();}
+            Ok(Event::Disconnected)=>{self.connected=false;self.resources=Resources::default();self.tables.clear();self.snapshot=None;self.selected=None;self.order.clear();self.sort=None;self.busy=Busy::Idle;self.status="Google bağlantısı kapatıldı. Ekrandaki raporlar temizlendi; kaydedilmiş dosyalar korunuyor.".into();}
             Err(TryRecvError::Empty)=>break,
             Err(TryRecvError::Disconnected)=>{self.worker_alive=false;self.connected=false;self.busy=Busy::Idle;self.status="Arka plan işçisi kapandı; uygulamayı yeniden açın.".into();break;}
         }}
     }
     fn range(&self)->Result<core::Range,String>{core::resolve_range(&self.cfg.range,&self.cfg.start,&self.cfg.end,chrono::Local::now().date_naive())}
     fn fetch(&mut self){
+        if self.cfg.ad!=NONE&&self.cfg.ad_site==NONE{self.status="AdSense sitesini veya Tüm hesap seçeneğini açıkça seçin.".into();return;}
         let range=match self.range(){Ok(r)=>r,Err(e)=>{self.status=e;return;}};
         let previous=if self.cfg.compare{core::previous(range)}else{None};
         if self.cfg.compare&&previous.is_none(){self.status="Karşılaştırma dönemi hesaplanamadı.".into();return;}
@@ -122,7 +126,8 @@ impl eframe::App for Desk{
                 ui.horizontal_wrapped(|ui|{
                     let props=std::iter::once(NONE.into()).chain(self.resources.properties.keys().cloned()).collect::<Vec<_>>();
                     if choice(ui,"ga","GA4",&mut self.cfg.prop,props){
-                        let hint=self.cfg.prop.clone();if let Some(site)=core::match_site(&hint,&self.resources.sites){self.cfg.site=site.into();}self.auto_ad(&hint);
+                        let hint=self.cfg.prop.clone();
+                        if hint!=NONE{self.cfg.site=core::unique_site_match(&hint,&self.resources.sites).unwrap_or(NONE).into();self.auto_ad(&hint);}
                     }
                     let sites=std::iter::once(NONE.into()).chain(self.resources.sites.iter().cloned()).collect::<Vec<_>>();
                     if choice(ui,"sc","Search Console",&mut self.cfg.site,sites){let hint=self.cfg.site.clone();self.auto_ad(&hint);}
@@ -130,7 +135,7 @@ impl eframe::App for Desk{
                 ui.horizontal_wrapped(|ui|{
                     let accounts=std::iter::once(NONE.into()).chain(self.resources.accounts.keys().cloned()).collect::<Vec<_>>();
                     if choice(ui,"ads","AdSense",&mut self.cfg.ad,accounts){self.cfg.ad_site=ALL.into();let hint=if self.cfg.prop!=NONE{self.cfg.prop.clone()}else{self.cfg.site.clone()};self.auto_ad(&hint);}
-                    let domains=std::iter::once(ALL.into()).chain(self.domains()).collect::<Vec<_>>();
+                    let domains=std::iter::once(NONE.into()).chain(std::iter::once(ALL.into())).chain(self.domains()).collect::<Vec<_>>();
                     choice(ui,"adsite","AdSense sitesi",&mut self.cfg.ad_site,domains);
                 });
                 ui.horizontal_wrapped(|ui|{
@@ -182,6 +187,7 @@ impl eframe::App for Desk{
                 ui.heading(&name);
                 if let Some(s)=&self.snapshot{
                     ui.small(format!("Rapor dönemi: {} → {} · {}",s.range.0,s.range.1,MODES.get(s.settings.mode).unwrap_or(&"Tümü")));
+                    ui.small(format!("GA4: {} · SC: {} · AdSense: {} / {}",s.settings.prop,s.settings.site,s.settings.ad,s.settings.ad_site));
                     if !s.complete{ui.small("Rapor toplama devam ediyor veya kısmi sonuç gösteriliyor.");}
                     for note in export::caveats(&s.settings){if (name.starts_with("SC ·")&&note==export::SC_NOTE)||(name.starts_with("AD+GA")&&note!=export::SC_NOTE){ui.small(note);}}
                 }
