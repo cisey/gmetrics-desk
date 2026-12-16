@@ -4,3 +4,6 @@ pub mod reports;
 pub mod auth;
 pub mod client;
 pub mod engine;
+pub mod settings;
+pub mod export;
+pub mod worker;

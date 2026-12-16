@@ -17,3 +17,8 @@ venv/
 # Isletim sistemi dosyalari
 .DS_Store
 Thumbs.db
+
+# Rust local settings (never commit)
+ayarlar-rust.json
+ayarlar-rust.json.tmp
+rust/target/

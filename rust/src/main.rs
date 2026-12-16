@@ -1,34 +1,177 @@
 #![cfg_attr(all(target_os="windows",not(debug_assertions)),windows_subsystem="windows")]
 use eframe::egui;
-use gmetrics_desk::{core::{self,RANGES},reports::{REPORTS,Source}};
-struct Desk{preset:usize,start:String,end:String,compare:bool,mode:usize,source:usize}
-impl Default for Desk{fn default()->Self{let today=chrono::Local::now().date_naive();let r=core::resolve_range("Son 7 gün","","",today).unwrap_or((today,today));Self{preset:3,start:r.0.to_string(),end:r.1.to_string(),compare:true,mode:0,source:0}}}
+use gmetrics_desk::{client::Resources,core::{self,Cell,Kind,Table,RANGES},engine::Selection,export::{self,Snapshot,Tables},reports::{REPORTS,Source},settings::{self,Settings,NONE,ALL,MODES},worker::{Command,Event,Worker}};
+use std::{cmp::Ordering,path::PathBuf,sync::mpsc::TryRecvError,time::Duration};
+
+#[derive(PartialEq,Eq)]enum Busy{Idle,Connect,Fetch,Disconnect}
+struct Desk{
+    cfg:Settings,dir:String,out:String,worker:Worker,resources:Resources,connected:bool,busy:Busy,status:String,
+    tables:Tables,snapshot:Option<Snapshot>,selected:Option<String>,source:usize,sort:Option<(usize,bool)>,order:Vec<usize>,theme_dark:bool,
+    done:usize,total:usize,worker_alive:bool,
+}
+impl Default for Desk{
+    fn default()->Self{
+        let dir=settings::data_dir();let (mut cfg,warning)=Settings::load(&dir);
+        let today=chrono::Local::now().date_naive();let r=core::resolve_range("Son 7 gün","","",today).unwrap_or((today,today));
+        if cfg.start.is_empty(){cfg.start=r.0.to_string();}if cfg.end.is_empty(){cfg.end=r.1.to_string();}
+        Self{cfg,dir:dir.display().to_string(),out:dir.join("ciktilar").display().to_string(),worker:Worker::start(),resources:Resources::default(),connected:false,busy:Busy::Idle,status:warning.unwrap_or_else(||"Google hesabına bağlanın.".into()),tables:Tables::new(),snapshot:None,selected:None,source:0,sort:None,order:vec![],theme_dark:false,done:0,total:0,worker_alive:true}
+    }
+}
+fn choice(ui:&mut egui::Ui,id:&str,label:&str,current:&mut String,items:impl IntoIterator<Item=String>)->bool{
+    let before=current.clone();
+    ui.label(label);
+    egui::ComboBox::from_id_salt(id).selected_text(current.as_str()).width(230.).show_ui(ui,|ui|{for s in items{ui.selectable_value(current,s.clone(),s);}});
+    *current!=before
+}
+fn cmp(a:&Cell,b:&Cell)->Ordering{
+    match(a,b){(Cell::Number(a),Cell::Number(b))=>a.total_cmp(b),(Cell::Text(a),Cell::Text(b))=>a.to_lowercase().cmp(&b.to_lowercase()),(Cell::Empty,Cell::Empty)|(Cell::New,Cell::New)=>Ordering::Equal,(Cell::Empty,_)=>Ordering::Less,(_,Cell::Empty)=>Ordering::Greater,(Cell::New,_)=>Ordering::Greater,(_,Cell::New)=>Ordering::Less,(Cell::Text(_),_)=>Ordering::Greater,(_,Cell::Text(_))=>Ordering::Less}
+}
+impl Desk{
+    fn domains(&self)->Vec<String>{self.resources.accounts.get(&self.cfg.ad).and_then(|id|self.resources.ad_sites.get(id)).cloned().unwrap_or_default()}
+    fn auto_ad(&mut self,hint:&str){if let Some(s)=core::match_site(hint,&self.domains()){self.cfg.ad_site=s.into();}}
+    fn validate_choices(&mut self){
+        if !self.resources.properties.contains_key(&self.cfg.prop){self.cfg.prop=NONE.into();}
+        if !self.resources.sites.contains(&self.cfg.site){self.cfg.site=NONE.into();}
+        if !self.resources.accounts.contains_key(&self.cfg.ad){self.cfg.ad=NONE.into();}
+        if !self.domains().contains(&self.cfg.ad_site){self.cfg.ad_site=ALL.into();}
+    }
+    fn send(&mut self,cmd:Command,busy:Busy){
+        if self.worker.commands.send(cmd).is_ok(){self.busy=busy;}else{self.worker_alive=false;self.busy=Busy::Idle;self.connected=false;self.status="Arka plan işçisi kapandı; uygulamayı yeniden açın.".into();}
+    }
+    fn poll(&mut self){
+        loop{match self.worker.events.try_recv(){
+            Ok(Event::Connected(r))=>{self.resources=r;self.connected=true;self.validate_choices();self.busy=Busy::Idle;self.status=if self.resources.warnings.is_empty(){"Google bağlantısı hazır.".into()}else{self.resources.warnings.join(" · ")};}
+            Ok(Event::Report(r))=>{let key=export::title(&r.report);let first=self.selected.is_none()&&r.result.is_ok();let refresh=self.selected.as_ref()==Some(&key);self.tables.insert(key.clone(),r.result);self.done+=1;if first{self.selected=Some(key);self.source=match r.report.source{Source::Ga=>0,Source::Search=>1,Source::Ads=>2,Source::Combined=>3};self.sort=None;self.reorder();}else if refresh{self.reorder();}}
+            Ok(Event::Finished)=>{self.busy=Busy::Idle;let failures=self.tables.values().filter(|t|t.is_err()).count();self.status=format!("{} rapor hazır · {} hata",self.tables.len()-failures,failures);}
+            Ok(Event::Failed(e))=>{if self.busy==Busy::Connect{self.connected=false;}self.busy=Busy::Idle;self.status=e;}
+            Ok(Event::Disconnected)=>{self.connected=false;self.resources=Resources::default();self.busy=Busy::Idle;self.status="Google bağlantısı kapatıldı.".into();}
+            Err(TryRecvError::Empty)=>break,
+            Err(TryRecvError::Disconnected)=>{self.worker_alive=false;self.connected=false;self.busy=Busy::Idle;self.status="Arka plan işçisi kapandı; uygulamayı yeniden açın.".into();break;}
+        }}
+    }
+    fn range(&self)->Result<core::Range,String>{core::resolve_range(&self.cfg.range,&self.cfg.start,&self.cfg.end,chrono::Local::now().date_naive())}
+    fn fetch(&mut self){
+        let range=match self.range(){Ok(r)=>r,Err(e)=>{self.status=e;return;}};
+        let previous=if self.cfg.compare{core::previous(range)}else{None};
+        if self.cfg.compare&&previous.is_none(){self.status="Karşılaştırma dönemi hesaplanamadı.".into();return;}
+        let s=Selection{property:self.resources.properties.get(&self.cfg.prop).cloned(),site:self.resources.sites.iter().find(|v|*v==&self.cfg.site).cloned(),account:self.resources.accounts.get(&self.cfg.ad).cloned(),ad_site:(self.cfg.ad_site!=ALL).then(||self.cfg.ad_site.clone()),range,previous,mode:self.cfg.mode as u8,channels:self.cfg.excluded_channels.clone()};
+        self.total=REPORTS.iter().filter(|r|match r.source{Source::Ga=>s.property.is_some(),Source::Search=>s.site.is_some(),Source::Ads=>s.account.is_some(),Source::Combined=>s.property.is_some()&&s.account.is_some()}).count();
+        if self.total==0{self.status="En az bir Google kaynağı seçin.".into();return;}
+        self.tables.clear();self.selected=None;self.order.clear();self.sort=None;self.done=0;
+        self.snapshot=Some(Snapshot{settings:self.cfg.clone(),range,previous});
+        let warning=self.cfg.save(&PathBuf::from(&self.dir)).err();
+        self.status=warning.unwrap_or_else(||"Raporlar getiriliyor…".into());
+        self.send(Command::Fetch(s),Busy::Fetch);
+    }
+    fn table(&self)->Option<&Table>{self.selected.as_ref().and_then(|n|self.tables.get(n)).and_then(|t|t.as_ref().ok())}
+    fn reorder(&mut self){
+        let order=if let Some(t)=self.table(){let mut order:Vec<_>=(0..t.rows.len()).collect();if let Some((i,asc))=self.sort{order.sort_by(|a,b|{let c=match(t.rows[*a].get(i),t.rows[*b].get(i)){(Some(a),Some(b))=>cmp(a,b),_=>Ordering::Equal};if asc{c}else{c.reverse()}});}order}else{vec![]};self.order=order;
+    }
+    fn save_csv(&mut self){
+        let result=match(self.selected.as_ref(),self.table()){(Some(n),Some(t))=>export::csv(&PathBuf::from(&self.out),n,t),_=>Err("Geçerli tablo seçin.".into())};
+        self.status=match result{Ok(p)=>format!("CSV kaydedildi: {}",p.display()),Err(e)=>e};
+    }
+    fn save_all(&mut self){
+        let result=self.snapshot.as_ref().ok_or_else(||"Rapor yok".to_owned()).and_then(|s|export::all(&PathBuf::from(&self.out),&self.tables,s));
+        self.status=match result{Ok(p)=>format!("Markdown kaydedildi: {}",p.display()),Err(e)=>e};
+    }
+}
 impl eframe::App for Desk{
- fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
-    egui::CentralPanel::default().show(ctx,|ui|{
-      ui.heading("GMetrics Desk · Rust");
-      ui.label("Geliştirme önizlemesi — Google bağlantısı henüz uygulanmadı.");
-      ui.separator();
-      ui.horizontal_wrapped(|ui|{
-        egui::ComboBox::from_label("Dönem").selected_text(RANGES[self.preset]).show_ui(ui,|ui|{for(i,s)in RANGES.iter().enumerate(){ui.selectable_value(&mut self.preset,i,*s);}});
-        if self.preset==RANGES.len()-1{ui.text_edit_singleline(&mut self.start);ui.text_edit_singleline(&mut self.end);}
-        ui.checkbox(&mut self.compare,"Önceki dönemle karşılaştır");
-      });
-      let today=chrono::Local::now().date_naive();
-      match core::resolve_range(RANGES[self.preset],&self.start,&self.end,today){
-        Ok((s,e))=>{ui.label(format!("{s} → {e}"));if self.compare{if let Some((ps,pe))=core::previous((s,e)){ui.label(format!("Önceki dönem: {ps} → {pe}"));}}}
-        Err(e)=>{ui.colored_label(egui::Color32::RED,e);}
-      }
-      egui::ComboBox::from_label("Trafik").selected_text(["Tümü","Temiz trafik","Direct / Unassigned"][self.mode]).show_ui(ui,|ui|{for(i,s)in ["Tümü","Temiz trafik","Direct / Unassigned"].iter().enumerate(){ui.selectable_value(&mut self.mode,i,*s);}});
-      ui.separator();
-      ui.horizontal_wrapped(|ui|{for(i,s)in ["GA4","Search Console","AdSense","AD+GA"].iter().enumerate(){ui.selectable_value(&mut self.source,i,*s);}});
-      let source=[Source::Ga,Source::Search,Source::Ads,Source::Combined][self.source];
-      egui::ScrollArea::vertical().show(ui,|ui|{
-        for r in REPORTS.iter().filter(|r|r.source==source){ui.group(|ui|{ui.strong(r.name);if !r.dims.is_empty(){ui.label(r.dims.join(" · "));}ui.small(if r.compare{"Dönem karşılaştırması desteklenir"}else{"Tek dönem"});});}
-      });
-    });
- }
+    fn update(&mut self,ctx:&egui::Context,_frame:&mut eframe::Frame){
+        self.poll();
+        if self.busy!=Busy::Idle{ctx.request_repaint_after(Duration::from_millis(100));}
+        let idle=self.busy==Busy::Idle;
+        egui::TopBottomPanel::top("controls").show(ctx,|ui|{
+            ui.horizontal(|ui|{
+                ui.heading("GMetrics Desk");
+                ui.label(if self.connected{"● Bağlı"}else{"○ Bağlı değil"});
+                if ui.checkbox(&mut self.theme_dark,"Koyu tema").changed(){ctx.set_visuals(if self.theme_dark{egui::Visuals::dark()}else{egui::Visuals::light()});}
+                if ui.add_enabled(idle&&self.worker_alive,egui::Button::new(if self.connected{"Bağlantıyı kes"}else{"Google'a bağlan"})).clicked(){
+                    if self.connected{self.send(Command::Disconnect,Busy::Disconnect);}else{
+                        let dir=PathBuf::from(&self.dir);
+                        if dir.join("client_secret.json").is_file(){let (cfg,warning)=Settings::load(&dir);if cfg.prop!=NONE||dir.join("ayarlar-rust.json").exists()||dir.join("ayarlar.json").exists(){self.cfg=cfg;}self.status=warning.unwrap_or_else(||"Google bağlantısı açılıyor…".into());self.send(Command::Connect(dir),Busy::Connect);}
+                        else{self.status="Seçilen klasörde client_secret.json bulunamadı.".into();}
+                    }
+                }
+            });
+            ui.add_enabled_ui(idle&&!self.connected,|ui|{ui.horizontal(|ui|{ui.label("Kimlik / ayar klasörü");ui.add(egui::TextEdit::singleline(&mut self.dir).desired_width(420.));});});
+            ui.separator();
+            ui.add_enabled_ui(idle&&self.connected,|ui|{
+                ui.horizontal_wrapped(|ui|{
+                    let props=std::iter::once(NONE.into()).chain(self.resources.properties.keys().cloned()).collect::<Vec<_>>();
+                    if choice(ui,"ga","GA4",&mut self.cfg.prop,props){
+                        let hint=self.cfg.prop.clone();if let Some(site)=core::match_site(&hint,&self.resources.sites){self.cfg.site=site.into();}self.auto_ad(&hint);
+                    }
+                    let sites=std::iter::once(NONE.into()).chain(self.resources.sites.iter().cloned()).collect::<Vec<_>>();
+                    if choice(ui,"sc","Search Console",&mut self.cfg.site,sites){let hint=self.cfg.site.clone();self.auto_ad(&hint);}
+                });
+                ui.horizontal_wrapped(|ui|{
+                    let accounts=std::iter::once(NONE.into()).chain(self.resources.accounts.keys().cloned()).collect::<Vec<_>>();
+                    if choice(ui,"ads","AdSense",&mut self.cfg.ad,accounts){self.cfg.ad_site=ALL.into();let hint=if self.cfg.prop!=NONE{self.cfg.prop.clone()}else{self.cfg.site.clone()};self.auto_ad(&hint);}
+                    let domains=std::iter::once(ALL.into()).chain(self.domains()).collect::<Vec<_>>();
+                    choice(ui,"adsite","AdSense sitesi",&mut self.cfg.ad_site,domains);
+                });
+                ui.horizontal_wrapped(|ui|{
+                    choice(ui,"range","Dönem",&mut self.cfg.range,RANGES.iter().map(|s|s.to_string()));
+                    if self.cfg.range=="Özel aralık"{ui.add(egui::TextEdit::singleline(&mut self.cfg.start).desired_width(100.).hint_text("YYYY-AA-GG"));ui.add(egui::TextEdit::singleline(&mut self.cfg.end).desired_width(100.).hint_text("YYYY-AA-GG"));}
+                    ui.checkbox(&mut self.cfg.compare,"Karşılaştır");
+                    egui::ComboBox::from_label("Trafik").selected_text(MODES.get(self.cfg.mode).unwrap_or(&"Tümü").to_string()).show_ui(ui,|ui|{for(i,s)in MODES.iter().enumerate(){ui.selectable_value(&mut self.cfg.mode,i,*s);}});
+                    if ui.button("Getir").clicked(){self.fetch();}
+                });
+            });
+            match self.range(){Ok((s,e))=>{ui.label(format!("{s} → {e}"));if self.cfg.compare{if let Some((ps,pe))=core::previous((s,e)){ui.small(format!("Önceki dönem: {ps} → {pe}"));}}}Err(e)=>{ui.colored_label(egui::Color32::RED,e);}}
+            ui.small("Direct / Unassigned bir kanal önayarıdır; gerçek ziyaretçileri de içerebilir.");
+            if self.busy==Busy::Fetch{ui.add(egui::ProgressBar::new(self.done as f32/self.total.max(1) as f32).text(format!("{} / {}",self.done,self.total)));}
+            else if self.busy!=Busy::Idle{ui.spinner();}
+        });
+        egui::TopBottomPanel::bottom("status").show(ctx,|ui|{
+            ui.horizontal_wrapped(|ui|{
+                ui.label("Çıktı klasörü");
+                ui.add(egui::TextEdit::singleline(&mut self.out).desired_width(300.));
+                let can_csv=idle&&self.table().is_some();let can_all=idle&&!self.tables.is_empty()&&self.snapshot.is_some();
+                if ui.add_enabled(can_csv,egui::Button::new("CSV kaydet")).clicked(){self.save_csv();}
+                if ui.add_enabled(can_all,egui::Button::new("Tümünü Markdown kaydet")).clicked(){self.save_all();}
+                if ui.button("Klasörü aç").clicked(){if open::that(&self.out).is_err(){self.status="Çıktı klasörü açılamadı.".into();}}
+            });
+            ui.label(&self.status);
+        });
+        egui::SidePanel::left("reports").default_width(260.).show(ctx,|ui|{
+            ui.heading("Raporlar");
+            ui.horizontal_wrapped(|ui|{for(i,s)in ["GA4","SC","AdSense","AD+GA"].iter().enumerate(){ui.selectable_value(&mut self.source,i,*s);}});
+            let source=[Source::Ga,Source::Search,Source::Ads,Source::Combined][self.source];
+            egui::ScrollArea::vertical().show(ui,|ui|{
+                for r in REPORTS.iter().filter(|r|r.source==source){
+                    let name=export::title(r);let prefix=match self.tables.get(&name){Some(Ok(_))=>"✓ ",Some(Err(_))=>"! ",None=>""};
+                    if ui.selectable_label(self.selected.as_ref()==Some(&name),format!("{prefix}{}",r.name)).clicked(){self.selected=Some(name);self.sort=None;self.reorder();}
+                }
+            });
+        });
+        egui::CentralPanel::default().show(ctx,|ui|{
+            if let Some(name)=self.selected.clone(){
+                ui.heading(&name);
+                let mut clicked=None;
+                match self.tables.get(&name){
+                    Some(Ok(t))=>{
+                        ui.small(format!("{} satır",t.rows.len()));
+                        let widths:Vec<f32>=t.cols.iter().map(|c|if c.kind==Kind::Text{230.}else{140.}).collect();
+                        egui::ScrollArea::horizontal().show(ui,|ui|{
+                            ui.horizontal(|ui|{for (i,c) in t.cols.iter().enumerate(){let suffix=match self.sort{Some((j,true)) if i==j=>" ↑",Some((j,false)) if i==j=>" ↓",_=>""};if ui.add_sized([widths[i],26.],egui::Button::new(format!("{}{suffix}",c.label))).clicked(){clicked=Some(i);}}});
+                            egui::ScrollArea::vertical().show_rows(ui,24.,self.order.len(),|ui,range|{
+                                for row_index in range{let idx=self.order[row_index];let row=&t.rows[idx];ui.horizontal(|ui|{for (i,(col,cell)) in t.cols.iter().zip(row).enumerate(){let text=core::format_cell(cell,col.kind);let mut rich=egui::RichText::new(&text);
+                                    if col.kind==Kind::Delta{if let Cell::Number(n)=cell{let inv=t.row_invert.get(idx).copied().unwrap_or(t.invert_delta);if *n!=0.0{rich=rich.color(if (*n>0.0)!=inv{egui::Color32::from_rgb(40,150,85)}else{egui::Color32::from_rgb(210,80,75)});}}}
+                                    ui.add_sized([widths[i],24.],egui::Label::new(rich).truncate()).on_hover_text(text);
+                                }});}
+                            });
+                        });
+                    }
+                    Some(Err(e))=>{ui.colored_label(egui::Color32::RED,e);}
+                    None=>{ui.label("Bu rapor henüz getirilmedi.");}
+                }
+                if let Some(i)=clicked{self.sort=Some((i,!matches!(self.sort,Some((j,true)) if j==i)));self.reorder();}
+            }else{ui.heading("Raporlarınız burada görünecek");ui.label("Google hesabına bağlanın, kaynakları seçin ve Getir düğmesine basın.");}
+        });
+    }
 }
 fn main()->eframe::Result<()>{
- eframe::run_native("GMetrics Desk",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1000.,700.]),..Default::default()},Box::new(|_|Ok(Box::new(Desk::default()))))
+    eframe::run_native("GMetrics Desk",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1180.,780.]).with_min_inner_size([760.,500.]),..Default::default()},Box::new(|cc|{cc.egui_ctx.set_visuals(egui::Visuals::light());Ok(Box::new(Desk::default()))}))
 }

@@ -2,4 +2,6 @@
 /client_secret.json
 /token.json
 /ayarlar.json
+/ayarlar-rust.json
+/ayarlar-rust.json.tmp
 /ciktilar/
