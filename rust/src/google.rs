@@ -252,13 +252,17 @@ pub fn parse_ad(v: &Value, nd: usize, nm: usize) -> Result<Rows, String> {
         }
         let totals = match v.get("totals") {
             None => &[][..],
-            Some(t) => t["cells"].as_array().map(Vec::as_slice)
+            Some(t) => t["cells"]
+                .as_array()
+                .map(Vec::as_slice)
                 .ok_or("AdSense toplam hücre dizisi geçersiz")?,
         };
         let row_cells = match rows.first() {
             None => &[][..],
             Some(r) => {
-                let cells = r["cells"].as_array().map(Vec::as_slice)
+                let cells = r["cells"]
+                    .as_array()
+                    .map(Vec::as_slice)
                     .ok_or("AdSense özet hücre dizisi geçersiz")?;
                 if cells.len() != nm {
                     return Err("AdSense özet sütun sayısı uyuşmuyor".into());
@@ -268,7 +272,11 @@ pub fn parse_ad(v: &Value, nd: usize, nm: usize) -> Result<Rows, String> {
         };
         // A report row contains all requested metrics, including ratios.
         // Totals are a fallback when no ordinary report row was returned.
-        let cells = if row_cells.is_empty() { totals } else { row_cells };
+        let cells = if row_cells.is_empty() {
+            totals
+        } else {
+            row_cells
+        };
         if !totals.is_empty() && totals.len() != nm {
             return Err("AdSense toplam sütun sayısı uyuşmuyor".into());
         }
@@ -390,7 +398,9 @@ pub fn validate_ad(v: &Value, dims: &[&str], metrics: &[&str]) -> Result<(), Str
     if names != expected {
         return Err("AdSense yanıt başlıkları istekle uyuşmuyor".into());
     }
-    let headers = v["headers"].as_array().ok_or("AdSense başlık dizisi eksik")?;
+    let headers = v["headers"]
+        .as_array()
+        .ok_or("AdSense başlık dizisi eksik")?;
     for (i, header) in headers.iter().enumerate() {
         let kind = header["type"].as_str().ok_or("AdSense başlık türü eksik")?;
         if i < dims.len() {
@@ -483,9 +493,12 @@ pub fn ga_metadata(v: &Value) -> crate::quality::Metadata {
         || m.get("emptyReason").is_some_and(|v| !v.is_string())
     {
         out.partial = true;
-        out.notes.push("GA4 örnekleme veya boş rapor bilgisi geçersiz".into());
+        out.notes
+            .push("GA4 örnekleme veya boş rapor bilgisi geçersiz".into());
     }
-    if m.get("schemaRestrictionResponse").is_some_and(|v| !v.is_object()) {
+    if m.get("schemaRestrictionResponse")
+        .is_some_and(|v| !v.is_object())
+    {
         out.unknown_restriction = true;
         out.partial = true;
     }
@@ -601,12 +614,14 @@ pub fn ad_metadata(v: &Value, zone: Option<String>, requested: Range) -> crate::
             Some(w) if w.iter().all(Value::is_string) => {
                 if !w.is_empty() {
                     m.partial = true;
-                    m.notes.push(format!("AdSense {} kaynak uyarısı bildirdi", w.len()));
+                    m.notes
+                        .push(format!("AdSense {} kaynak uyarısı bildirdi", w.len()));
                 }
             }
             _ => {
                 m.partial = true;
-                m.notes.push("AdSense kaynak uyarısı şeması geçersiz".into());
+                m.notes
+                    .push("AdSense kaynak uyarısı şeması geçersiz".into());
             }
         }
     }
@@ -804,7 +819,10 @@ mod metadata_schema_regressions {
             metadata["timeZone"] = json!("Europe/Istanbul");
             let result = ga_metadata(&json!({"metadata":metadata}));
             assert!(result.partial);
-            assert!(!crate::quality::comparable_periods(Some(&result), Some(&result)));
+            assert!(!crate::quality::comparable_periods(
+                Some(&result),
+                Some(&result)
+            ));
         }
         let m = ga_metadata(&json!({"metadata":{"schemaRestrictionResponse":42}}));
         assert!(m.restricted("sessions"));
@@ -814,7 +832,10 @@ mod metadata_schema_regressions {
     fn adsense_summary_prefers_complete_row_and_rejects_malformed_cells() {
         let good = json!({"rows":[{"cells":[{"value":"4.5"},{"value":"0.2"}]}],
             "totals":{"cells":[{"value":"4.5"},{"value":""}]}});
-        assert_eq!(parse_ad(&good, 0, 2).unwrap()[&Vec::<String>::new()], vec![4.5, 0.2]);
+        assert_eq!(
+            parse_ad(&good, 0, 2).unwrap()[&Vec::<String>::new()],
+            vec![4.5, 0.2]
+        );
         assert!(parse_ad(&json!({"rows":[{"cells":{}}]}), 0, 2).is_err());
         assert!(parse_ad(&json!({"totals":{"cells":"invalid"}}), 0, 2).is_err());
         assert!(parse_ad(&json!({"rows":[{"cells":[]},{"cells":[]}]}), 0, 2).is_err());

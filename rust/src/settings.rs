@@ -251,11 +251,24 @@ mod filter_label_tests {
     #[test]
     fn modes_describe_actual_filter_and_python_reuse_is_opt_in() {
         let channels = vec!["Organic Search".into()];
-        assert_eq!(channel_filter_note(0, &channels), "Genel GA raporlarında kanal filtresi yok");
-        assert_eq!(channel_filter_note(1, &channels), "Hariç tutulan kanallar: Organic Search");
-        assert_eq!(channel_filter_note(2, &channels), "Yalnız dahil edilen kanallar: Organic Search");
+        assert_eq!(
+            channel_filter_note(0, &channels),
+            "Genel GA raporlarında kanal filtresi yok"
+        );
+        assert_eq!(
+            channel_filter_note(1, &channels),
+            "Hariç tutulan kanallar: Organic Search"
+        );
+        assert_eq!(
+            channel_filter_note(2, &channels),
+            "Yalnız dahil edilen kanallar: Organic Search"
+        );
         assert!(channel_filter_note(2, &[]).contains("Direct, Unassigned"));
         assert!(!Settings::default().reuse_python);
-        assert!(serde_json::from_str::<Settings>(r#"{"reuse_python":true}"#).unwrap().reuse_python);
+        assert!(
+            serde_json::from_str::<Settings>(r#"{"reuse_python":true}"#)
+                .unwrap()
+                .reuse_python
+        );
     }
 }

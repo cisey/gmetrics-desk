@@ -101,7 +101,10 @@ pub fn markdown(tables: &Tables, s: &Snapshot) -> String {
     out.push_str("- Not: Her tabloda en fazla ilk 200 satır var. Boş hücre ölçüm yokluğu, yetki kısıtı veya karşılaştırma/kapsam engeli anlamına gelebilir; nedenler tablo notlarında belirtilir. Gerçek sıfır ayrı gösterilir.\n");
     out.push_str(&format!(
         "- Genel GA filtre kapsamı: {}\n- Özel temiz/şüpheli raporların ayrım listesi: {}\n",
-        esc(&crate::settings::channel_filter_note(cfg.mode, &cfg.excluded_channels)),
+        esc(&crate::settings::channel_filter_note(
+            cfg.mode,
+            &cfg.excluded_channels
+        )),
         esc(&crate::settings::effective_channels(&cfg.excluded_channels).join(", "))
     ));
     for note in caveats(cfg) {

@@ -39,6 +39,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-rust-1.100.1-
       - run: cargo test --locked --all-targets
+      - name: Compare compiled 33-report inventory with Python reference
+        shell: pwsh
+        run: |
+          python tests/check_inventory.py
+          if ($LASTEXITCODE -ne 0) { throw "Python/Rust report inventory differs" }
       - name: Independent known-regression mutation check
         run: python tests/mutation_check.py
       - run: cargo build --locked --release
