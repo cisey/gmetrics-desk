@@ -76,6 +76,21 @@ fn num(v: &Value) -> Result<f64, String> {
         .filter(|x| x.is_finite());
     parsed.ok_or_else(|| "API sayısal değeri geçersiz".into())
 }
+pub fn validate_date_rows(rows: &Rows, dims: &[&str], range: Range) -> Result<(), String> {
+    let Some(index) = dims.iter().position(|d| matches!(*d, "date" | "DATE")) else {
+        return Ok(());
+    };
+    for key in rows.keys() {
+        let date = key
+            .get(index)
+            .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+            .ok_or("Google rapor satırının tarihi geçersiz")?;
+        if date < range.0 || date > range.1 {
+            return Err("Google rapor satırının tarihi istenen dönem dışında".into());
+        }
+    }
+    Ok(())
+}
 fn fix_date(s: &str) -> String {
     if s.len() == 8 && s.bytes().all(|c| c.is_ascii_digit()) {
         format!("{}-{}-{}", &s[..4], &s[4..6], &s[6..])
@@ -239,8 +254,8 @@ pub fn parse_ad(v: &Value, nd: usize, nm: usize) -> Result<Rows, String> {
             totals
         };
         if !cells.is_empty() {
-            if cells.len() < nm {
-                return Err("AdSense metrik sayısı yetersiz".into());
+            if cells.len() != nm {
+                return Err("AdSense özet sütun sayısı uyuşmuyor".into());
             }
             out.insert(
                 vec![],
@@ -369,6 +384,9 @@ pub fn validate_ad(v: &Value, dims: &[&str], metrics: &[&str]) -> Result<(), Str
         {
             return Err("AdSense gerçekleşen rapor tarihi eksik/geçersiz".into());
         }
+    }
+    if report_date(&v["startDate"]).zip(report_date(&v["endDate"])).is_some_and(|(start, end)| start > end) {
+        return Err("AdSense gerçekleşen tarih aralığı ters".into());
     }
     Ok(())
 }
@@ -640,7 +658,10 @@ mod restriction_tests {
 pub fn validate_ad_row_count(v: &Value, summary: bool) -> Result<(), String> {
     let rows = response_rows(v)?;
     let total = match v.get("totalMatchedRows") {
-        Some(n) => n.as_u64().or_else(|| n.as_str()?.parse().ok()).ok_or("AdSense toplam satır sayısı geçersiz")?,
+        Some(n) => n
+            .as_u64()
+            .or_else(|| n.as_str()?.parse().ok())
+            .ok_or("AdSense toplam satır sayısı geçersiz")?,
         None if rows.is_empty() && v.get("totals").is_none() => 0,
         None => return Err("AdSense toplam satır sayısı eksik".into()),
     };
@@ -655,10 +676,41 @@ mod report_count_tests {
     #[test]
     fn ad_count_rejects_truncated_and_inconsistent_reports() {
         assert!(validate_ad_row_count(&json!({"totalMatchedRows":"0"}), false).is_ok());
-        assert!(validate_ad_row_count(&json!({"totalMatchedRows":"2","rows":[{}]}), false).is_err());
-        assert!(validate_ad_row_count(&json!({"totalMatchedRows":"0","rows":[{}]}), false).is_err());
-        assert!(validate_ad_row_count(&json!({"totalMatchedRows":"bad","rows":[{}]}), false).is_err());
-        assert!(validate_ad_row_count(&json!({"totalMatchedRows":"2","rows":[{},{}]}), true).is_err());
+        assert!(
+            validate_ad_row_count(&json!({"totalMatchedRows":"2","rows":[{}]}), false).is_err()
+        );
+        assert!(
+            validate_ad_row_count(&json!({"totalMatchedRows":"0","rows":[{}]}), false).is_err()
+        );
+        assert!(
+            validate_ad_row_count(&json!({"totalMatchedRows":"bad","rows":[{}]}), false).is_err()
+        );
+        assert!(
+            validate_ad_row_count(&json!({"totalMatchedRows":"2","rows":[{},{}]}), true).is_err()
+        );
         assert!(validate_ad_row_count(&json!({"totalMatchedRows":"1","rows":[{}]}), true).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod date_integrity_tests {
+    use super::*;
+    #[test]
+    fn daily_rows_must_belong_to_requested_period() {
+        let date = |s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let range = (date("2026-12-01"), date("2026-12-07"));
+        let mut rows = Rows::from([(vec!["2026-12-07".into()], vec![1.])]);
+        assert!(validate_date_rows(&rows, &["date"], range).is_ok());
+        assert!(validate_date_rows(&rows, &["DATE"], range).is_ok());
+        rows.insert(vec!["2026-12-08".into()], vec![2.]);
+        assert!(validate_date_rows(&rows, &["date"], range).is_err());
+        assert!(validate_date_rows(&rows, &["DATE"], range).is_err());
+        assert!(validate_date_rows(&Rows::new(), &["date"], range).is_ok());
+        assert!(validate_date_rows(&Rows::from([(vec!["invalid".into()], vec![1.])]), &["DATE"], range).is_err());
+    }
+    #[test]
+    fn extra_summary_cells_are_not_silently_shifted() {
+        let value = json!({"totals":{"cells":[{"value":"1"},{"value":"2"},{"value":"3"}]}});
+        assert!(parse_ad(&value, 0, 2).is_err());
     }
 }

@@ -48,7 +48,9 @@ fn checked_list<'a>(v: &'a Value, key: &str) -> Result<&'a [Value], String> {
     }
     match v.get(key) {
         None => Ok(&[]),
-        Some(items) => items.as_array().map(Vec::as_slice)
+        Some(items) => items
+            .as_array()
+            .map(Vec::as_slice)
             .filter(|items| items.iter().all(Value::is_object))
             .ok_or_else(|| "Google kaynak listesi öğeleri geçersiz".into()),
     }
@@ -56,9 +58,14 @@ fn checked_list<'a>(v: &'a Value, key: &str) -> Result<&'a [Value], String> {
 fn sc_sites(v: &Value) -> Result<Vec<String>, String> {
     let mut sites = Vec::new();
     for entry in checked_list(v, "siteEntry")? {
-        let site = entry["siteUrl"].as_str().filter(|s| !s.is_empty()).ok_or("Search Console site kimliği eksik")?;
+        let site = entry["siteUrl"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Search Console site kimliği eksik")?;
         match entry["permissionLevel"].as_str() {
-            Some("siteOwner" | "siteFullUser" | "siteRestrictedUser") => sites.push(site.to_owned()),
+            Some("siteOwner" | "siteFullUser" | "siteRestrictedUser") => {
+                sites.push(site.to_owned())
+            }
             Some("siteUnverifiedUser") => {}
             _ => return Err("Search Console izin düzeyi geçersiz".into()),
         }
@@ -387,6 +394,10 @@ impl GoogleClient {
                 report_meta = Some(page_meta);
             }
             let parsed = google::parse_ga(&v, r.dims, prev.is_some())?;
+            google::validate_date_rows(&parsed.0, r.dims, range)?;
+            if let (Some(rows), Some(period)) = (&parsed.1, prev) {
+                google::validate_date_rows(rows, r.dims, period)?;
+            }
             if parsed
                 .0
                 .values()
@@ -450,7 +461,9 @@ impl GoogleClient {
             body["startRow"] = serde_json::json!(page * 5000);
             let req = self.http.post(url.clone()).json(&body);
             let v = self.send(req, google::SCOPES[1])?;
-            for (k, values) in google::parse_sc(&v, dims)? {
+            let rows = google::parse_sc(&v, dims)?;
+            google::validate_date_rows(&rows, dims, range)?;
+            for (k, values) in rows {
                 if out.insert(k, values).is_some() {
                     return Err("Search Console sayfalama sırasında yinelenen satır".into());
                 }
@@ -496,6 +509,10 @@ impl GoogleClient {
         google::validate_ad_row_count(&v, r.dims.is_empty())?;
         let rows = google::parse_ad(&v, r.dims.len(), r.metrics.len())?;
         let meta = google::ad_metadata(&v, self.ad_zones.get(account).cloned(), range);
+        google::validate_date_rows(&rows, r.dims, range)?;
+        if let Some(actual) = meta.actual {
+            google::validate_date_rows(&rows, r.dims, actual)?;
+        }
         self.metadata.insert(meta_key(r, range, 0), meta);
         Ok(rows)
     }
