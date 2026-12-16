@@ -156,3 +156,65 @@ mod preferences_tests {
         assert_eq!(fs::read_to_string(path.join("ayarlar.json")).unwrap(), "{}");
     }
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiPreferences {
+    pub theme_dark: bool,
+    pub output_dir: Option<String>,
+}
+impl UiPreferences {
+    pub fn load(dir: &Path) -> Result<Option<Self>, String> {
+        let path = dir.join("ui-preferences.json");
+        match fs::read(path) {
+            Ok(data) => serde_json::from_slice(&data).map(Some).map_err(|_| "Arayüz tercihleri okunamadı".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err("Arayüz tercihleri açılamadı".into()),
+        }
+    }
+    pub fn save(&self, dir: &Path) -> Result<(), String> {
+        fs::create_dir_all(dir).map_err(|_| "Arayüz tercih klasörü oluşturulamadı")?;
+        let data = serde_json::to_vec_pretty(self).map_err(|_| "Arayüz tercihleri serileştirilemedi")?;
+        let mut f = tempfile::Builder::new().prefix("ui-preferences-").suffix(".tmp").tempfile_in(dir).map_err(|_| "Geçici tercih dosyası açılamadı")?;
+        f.write_all(&data).and_then(|_| f.as_file().sync_all()).map_err(|_| "Arayüz tercihleri yazılamadı")?;
+        f.persist(dir.join("ui-preferences.json")).map(|_| ()).map_err(|_| "Arayüz tercihleri kaydedilemedi".into())
+    }
+}
+pub fn preferences_dir() -> PathBuf {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")));
+    base.unwrap_or_else(data_dir).join("GMetricsDesk")
+}
+pub fn save_changed_preferences(
+    dir: &Path,
+    current: &UiPreferences,
+    saved: &mut Option<UiPreferences>,
+) -> Result<(), String> {
+    if saved.as_ref() != Some(current) {
+        current.save(dir)?;
+        *saved = Some(current.clone());
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod ui_preference_regressions {
+    use super::*;
+    #[test]
+    fn credentials_not_needed_and_failed_save_can_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("GMetricsDesk");
+        fs::write(&dir, "blocks directory").unwrap();
+        let current = UiPreferences { theme_dark: true, output_dir: Some("C:/Reports".into()) };
+        let mut saved = None;
+        assert!(save_changed_preferences(&dir, &current, &mut saved).is_err());
+        assert_eq!(saved, None);
+        fs::remove_file(&dir).unwrap();
+        save_changed_preferences(&dir, &current, &mut saved).unwrap();
+        assert_eq!(saved, Some(current.clone()));
+        assert_eq!(UiPreferences::load(&dir).unwrap(), Some(current));
+        assert!(!dir.join("client_secret.json").exists());
+        assert!(!dir.join("ayarlar.json").exists());
+    }
+}

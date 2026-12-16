@@ -27,20 +27,21 @@ pub struct ScopeMapping {
     pub account: String,
     pub ad_site: String,
 }
+pub fn scope_issue(site: &str, domain: &str) -> Option<&'static str> {
+    if domain.is_empty() || !domain.contains('.') || !domain.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
+        return Some("AdSense tek site alan adı seçilmeli; tüm hesap veya geçersiz alan kabul edilmez.");
+    }
+    match site.strip_prefix("sc-domain:") {
+        None => Some("Search Console URL-prefix kapsamı domain kapsamı olarak kabul edilmez."),
+        Some(s) if !s.eq_ignore_ascii_case(domain) => Some("Search Console domain ve AdSense site alan adı farklı."),
+        _ => None,
+    }
+}
 impl ScopeMapping {
     pub fn valid(&self) -> bool {
-        let domain = self.ad_site.as_str();
-        !domain.is_empty()
-            && domain.contains('.')
-            && domain
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-            && self.property.starts_with("properties/")
+        self.property.starts_with("properties/")
             && self.account.starts_with("accounts/")
-            && self
-                .site
-                .strip_prefix("sc-domain:")
-                .is_some_and(|s| s.eq_ignore_ascii_case(domain))
+            && scope_issue(&self.site, &self.ad_site).is_none()
     }
 }
 pub fn currency(s: Option<&str>) -> Option<String> {
@@ -64,21 +65,46 @@ pub fn allow_rate(
     range: Range,
     hosts_verified: bool,
 ) -> bool {
-    let (Some(m), Some(c), Some(b), Some(a)) = (mapping, clean, bot, ad) else {
-        return false;
+    rate_blockers(mapping, clean, bot, ad, range, hosts_verified).is_empty()
+}
+pub fn rate_blockers(
+    mapping: Option<&ScopeMapping>,
+    clean: Option<&Metadata>,
+    bot: Option<&Metadata>,
+    ad: Option<&Metadata>,
+    range: Range,
+    hosts_verified: bool,
+) -> Vec<&'static str> {
+    let mut reasons = Vec::new();
+    match mapping {
+        None => reasons.push("Seçili kaynak kimliklerine ait açık eşleme onayı yok."),
+        Some(m) if !m.valid() => reasons.push(scope_issue(&m.site, &m.ad_site).unwrap_or("Kaynak kimlikleri geçersiz.")),
+        _ => {}
+    }
+    if !hosts_verified {
+        reasons.push("GA alan adı doğrulaması başarısız veya yapılmadı.");
+    }
+    let (Some(c), Some(b), Some(a)) = (clean, bot, ad) else {
+        reasons.push("GA/AdSense kaynak metadata bilgisi eksik.");
+        return reasons;
     };
-    m.valid()
-        && hosts_verified
-        && !c.partial
-        && !b.partial
-        && !a.partial
-        && !c.restricted("sessions")
-        && !b.restricted("sessions")
-        && c.zone.is_some()
-        && c.zone == b.zone
-        && c.zone == a.zone
-        && a.currency.is_some()
-        && a.actual == Some(range)
+    if c.partial || b.partial || a.partial {
+        reasons.push("En az bir kaynak kısmi veya kalite uyarılı.");
+    }
+    if c.restricted("sessions") || b.restricted("sessions") {
+        reasons.push("GA oturum metriği erişim kısıtlı.");
+    }
+    if c.zone.is_none() || c.zone != b.zone || c.zone != a.zone {
+        reasons.push("Kaynak saat dilimleri farklı veya bilinmiyor.");
+    }
+    if a.currency.is_none() {
+        reasons.push("AdSense para birimi bilinmiyor.");
+    }
+    let matching_dates = a.actual == Some(range);
+    if !matching_dates {
+        reasons.push("AdSense gerçekleşen tarih aralığı istekle aynı değil.");
+    }
+    reasons
 }
 #[cfg(test)]
 mod tests {
@@ -103,9 +129,26 @@ mod tests {
             actual: Some(requested),
             ..Default::default()
         };
-        assert!(allow_rate(Some(&mapping), Some(&ga), Some(&ga), Some(&ad), requested, true));
+        assert!(allow_rate(
+            Some(&mapping),
+            Some(&ga),
+            Some(&ga),
+            Some(&ad),
+            requested,
+            true
+        ));
         ad.actual = Some((day("2026-12-02"), day("2026-12-08")));
-        assert!(!allow_rate(Some(&mapping), Some(&ga), Some(&ga), Some(&ad), requested, true), "shifted range must reject RPM");
+        assert!(
+            !allow_rate(
+                Some(&mapping),
+                Some(&ga),
+                Some(&ga),
+                Some(&ad),
+                requested,
+                true
+            ),
+            "shifted range must reject RPM"
+        );
     }
     #[test]
     fn reject_wrong_scope_and_time_zone() {
@@ -190,5 +233,17 @@ mod tests {
         m.site = "sc-domain:example.com".into();
         m.ad_site = "(Tüm hesap)".into();
         assert!(!m.valid());
+    }
+}
+
+#[cfg(test)]
+mod scope_diagnostic_tests {
+    use super::*;
+    #[test]
+    fn distinguish_prefix_and_domain_mismatch() {
+        assert_eq!(scope_issue("sc-domain:example.com", "example.com"), None);
+        assert!(scope_issue("https://example.com/", "example.com").unwrap().contains("URL-prefix"));
+        assert!(scope_issue("sc-domain:other.com", "example.com").unwrap().contains("farklı"));
+        assert!(scope_issue("sc-domain:example.com", "(Tüm hesap)").unwrap().contains("tüm hesap"));
     }
 }

@@ -12,7 +12,7 @@ use gmetrics_desk::{
     settings::{self, Settings, ALL, MODES, NONE},
     worker::{Command, Event, Worker},
 };
-use std::{collections::BTreeMap, path::PathBuf, sync::mpsc::TryRecvError, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, sync::mpsc::TryRecvError, time::{Duration, Instant}};
 
 #[derive(PartialEq, Eq)]
 enum Busy {
@@ -44,12 +44,24 @@ struct Desk {
     fresh_login: bool,
     settings_dir: PathBuf,
     last_saved: Settings,
+    preferences_dir: PathBuf,
+    saved_preferences: Option<settings::UiPreferences>,
+    next_save_attempt: Instant,
     sorts: BTreeMap<String, (usize, bool)>,
 }
 impl Default for Desk {
     fn default() -> Self {
         let dir = settings::data_dir();
-        let (mut cfg, warning) = Settings::load(&dir);
+        let (mut cfg, mut warning) = Settings::load(&dir);
+        let preferences_dir = settings::preferences_dir();
+        let saved_preferences = match settings::UiPreferences::load(&preferences_dir) {
+            Ok(p) => p,
+            Err(e) => { warning = Some(e); None }
+        };
+        if let Some(p) = &saved_preferences {
+            cfg.theme_dark = p.theme_dark;
+            cfg.output_dir = p.output_dir.clone();
+        }
         let today = chrono::Local::now().date_naive();
         let r = core::resolve_range("Son 7 gün", "", "", today).unwrap_or((today, today));
         if cfg.start.is_empty() {
@@ -87,6 +99,9 @@ impl Default for Desk {
             fresh_login: false,
             settings_dir: dir,
             last_saved,
+            preferences_dir,
+            saved_preferences,
+            next_save_attempt: Instant::now(),
             sorts: BTreeMap::new(),
         }
     }
@@ -116,11 +131,20 @@ impl Desk {
         if !self.out.trim().is_empty() {
             self.cfg.output_dir = Some(self.out.clone());
         }
-        if self.cfg != self.last_saved && self.settings_dir.join("client_secret.json").is_file() {
-            self.last_saved = self.cfg.clone();
-            if let Err(e) = self.cfg.save(&self.settings_dir) {
-                self.status = format!("Ayar kaydı başarısız: {e}");
-            }
+        if Instant::now() < self.next_save_attempt {
+            return;
+        }
+        let prefs = settings::UiPreferences {
+            theme_dark: self.theme_dark,
+            output_dir: self.cfg.output_dir.clone(),
+        };
+        let ui_result = settings::save_changed_preferences(&self.preferences_dir, &prefs, &mut self.saved_preferences);
+        let profile_result = if self.cfg != self.last_saved && self.settings_dir.join("client_secret.json").is_file() {
+            self.cfg.save(&self.settings_dir).map(|()| { self.last_saved = self.cfg.clone(); })
+        } else { Ok(()) };
+        if let Err(e) = ui_result.and(profile_result) {
+            self.status = format!("Ayar kaydı başarısız; yeniden denenecek: {e}");
+            self.next_save_attempt = Instant::now() + Duration::from_secs(2);
         }
     }
     fn domains(&self) -> Vec<String> {
@@ -399,7 +423,9 @@ impl eframe::App for Desk {
                             let (cfg,warning)=Settings::load(&dir);
                             if dir!=self.settings_dir{
                                 self.cfg=cfg;self.settings_dir=dir.clone();self.last_saved=self.cfg.clone();
-                                if let Some(out)=&self.cfg.output_dir{self.out=out.clone();}
+                                // Global UI preferences remain independent of credential profiles.
+                                self.cfg.theme_dark=self.theme_dark;
+                                self.cfg.output_dir=Some(self.out.clone());
                             }
                             self.cfg.remember=remember;self.cfg.reuse_python=reuse_python;
                             if fresh{self.cfg.confirmed_mapping=None;self.cfg.prop=NONE.into();self.cfg.site=NONE.into();self.cfg.ad=NONE.into();self.cfg.ad_site=ALL.into();}
@@ -448,7 +474,13 @@ impl eframe::App for Desk {
                 if self.cfg.prop!=NONE&&self.cfg.ad!=NONE{
                     let mapping=self.mapping();let mut confirmed=mapping.is_some()&&self.cfg.confirmed_mapping.as_ref()==mapping.as_ref();
                     if ui.add_enabled(mapping.is_some(),egui::Checkbox::new(&mut confirmed,"GA4, SC domain ve AdSense aynı site kapsamına ait; doğruladım")).changed(){self.cfg.confirmed_mapping=if confirmed{mapping}else{None};}
-                    ui.small("Birleşik oran ayrıca gerçek GA alan adı ve saat dilimi kontrolünden geçer; tüm hesapta oran yok.");
+                    if self.cfg.ad_site==ALL {ui.small("Oran yok: AdSense tüm hesap seçili.");}
+                    else if self.cfg.ad_site==NONE {ui.small("Oran yok: AdSense sitesini seçin.");}
+                    else if self.cfg.site==NONE {ui.small("Oran yok: Search Console domain mülkü seçin.");}
+                    else if let Some(reason)=gmetrics_desk::quality::scope_issue(&self.cfg.site,&self.cfg.ad_site){ui.small(reason);}
+                    else if mapping.is_none(){ui.small("Oran yok: seçilen kimlikler mevcut kaynak listesinde doğrulanamadı.");}
+                    else if !confirmed{ui.small("Oran yok: kaynak eşlemesini açıkça onaylayın.");}
+                    else{ui.small("Eşleme onaylı; GA alan adı, veri kalitesi, tarih ve saat dilimi Getir sırasında ayrıca doğrulanır.");}
                 }
                 ui.horizontal_wrapped(|ui|{
                     choice(ui,"range","Dönem",&mut self.cfg.range,RANGES.iter().map(|s|s.to_string()));
@@ -658,6 +690,9 @@ impl eframe::App for Desk {
             }
         });
         self.persist_preferences();
+        if self.next_save_attempt > Instant::now() {
+            ctx.request_repaint_after(self.next_save_attempt.saturating_duration_since(Instant::now()));
+        }
     }
 }
 fn main() -> eframe::Result<()> {

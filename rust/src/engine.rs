@@ -13,6 +13,9 @@ pub trait ReportApi {
     fn verify_hosts(&mut self, _mapping: &crate::quality::ScopeMapping, _range: Range) -> bool {
         false
     }
+    fn host_diagnostic(&mut self, mapping: &crate::quality::ScopeMapping, range: Range) -> Result<(), String> {
+        if self.verify_hosts(mapping, range) { Ok(()) } else { Err("GA alan adı doğrulanamadı.".into()) }
+    }
     fn ga(
         &mut self,
         prop: &str,
@@ -38,7 +41,7 @@ impl ReportApi for GoogleClient {
     fn metadata(&self, r: &Report, range: Range, mode: u8) -> Option<crate::quality::Metadata> {
         self.report_metadata(r, range, mode)
     }
-    fn verify_hosts(&mut self, m: &crate::quality::ScopeMapping, range: Range) -> bool {
+    fn host_diagnostic(&mut self, m: &crate::quality::ScopeMapping, range: Range) -> Result<(), String> {
         let r = Report {
             source: Source::Ga,
             name: "Kapsam doğrulama",
@@ -48,20 +51,11 @@ impl ReportApi for GoogleClient {
             order_dim: true,
             special: None,
         };
-        match GoogleClient::ga(self, &m.property, &r, range, None, 0, &[]) {
-            Ok((rows, _)) => {
-                !rows.is_empty()
-                    && rows.iter().all(|(k, v)| {
-                        k.len() == 1
-                            && k[0].eq_ignore_ascii_case(&m.ad_site)
-                            && v.first().is_some_and(|n| *n > 0.)
-                    })
-                    && self
-                        .report_metadata(&r, range, 0)
-                        .is_some_and(|meta| !meta.partial && meta.zone.is_some())
-            }
-            Err(_) => false,
+        let (rows, _) = GoogleClient::ga(self, &m.property, &r, range, None, 0, &[])?;
+        if !self.report_metadata(&r, range, 0).is_some_and(|meta| !meta.partial && meta.zone.is_some() && !meta.restricted("eventCount")) {
+            return Err("GA alan adı kontrolünün kalite veya erişim bilgisi yetersiz.".into());
         }
+        diagnose_hosts(&rows, &m.ad_site)
     }
     fn ga(
         &mut self,
@@ -80,6 +74,19 @@ impl ReportApi for GoogleClient {
     fn ads(&mut self, a: &str, s: Option<&str>, r: &Report, d: Range) -> Result<Rows, String> {
         GoogleClient::ads(self, a, s, r, d)
     }
+}
+fn diagnose_hosts(rows: &Rows, domain: &str) -> Result<(), String> {
+    if rows.is_empty() { return Err("GA alan adı kontrolünde satır yok.".into()); }
+    if rows.len() != 1 { return Err("GA birden fazla alan adı döndürdü; kapsam birleştirilemez.".into()); }
+    let (key, values) = rows.first_key_value().ok_or("GA alan adı yok")?;
+    if key.len() != 1 || !values.first().is_some_and(|n| n.is_finite() && *n > 0.) {
+        return Err("GA alan adı veya olay sayısı doğrulanamadı.".into());
+    }
+    if key[0].eq_ignore_ascii_case(domain) { return Ok(()); }
+    if key[0].eq_ignore_ascii_case(&format!("www.{domain}")) {
+        return Err("GA www alan adı ile AdSense kök alanı farklı; alias eşdeğerliği otomatik kabul edilmez.".into());
+    }
+    Err("GA alan adı AdSense site alanıyla tam eşleşmiyor.".into())
 }
 #[derive(Clone, Debug)]
 pub struct Selection {
@@ -308,8 +315,12 @@ fn execute(
                     let bm = client.metadata(r, s.range, 2);
                     for row in &mut t.rows {
                         for (i, name) in r.metrics.iter().enumerate() {
-                            if restricted(cm.as_ref(), name) { row[1+i] = Cell::Empty; }
-                            if restricted(bm.as_ref(), name) { row[3+i] = Cell::Empty; }
+                            if restricted(cm.as_ref(), name) {
+                                row[1 + i] = Cell::Empty;
+                            }
+                            if restricted(bm.as_ref(), name) {
+                                row[3 + i] = Cell::Empty;
+                            }
                         }
                     }
                     add_metadata(&mut t, "GA temiz", client.metadata(r, s.range, 1).as_ref());
@@ -333,12 +344,22 @@ fn execute(
                     for (row, name) in t.rows.iter_mut().zip(r.metrics) {
                         let current_restricted = restricted(cm.as_ref(), name);
                         let previous_restricted = restricted(pm.as_ref(), name);
-                        if current_restricted { row[1] = Cell::Empty; }
-                        if restricted(bm.as_ref(), name) { row[2] = Cell::Empty; }
-                        if restricted(am.as_ref(), name) { row[3] = Cell::Empty; }
+                        if current_restricted {
+                            row[1] = Cell::Empty;
+                        }
+                        if restricted(bm.as_ref(), name) {
+                            row[2] = Cell::Empty;
+                        }
+                        if restricted(am.as_ref(), name) {
+                            row[3] = Cell::Empty;
+                        }
                         if prev.is_some() {
-                            if previous_restricted { row[4] = Cell::Empty; }
-                            if current_restricted || previous_restricted || !comparable { row[5] = Cell::Empty; }
+                            if previous_restricted {
+                                row[4] = Cell::Empty;
+                            }
+                            if current_restricted || previous_restricted || !comparable {
+                                row[5] = Cell::Empty;
+                            }
                         }
                     }
                     if prev.is_some() && !comparable {
@@ -391,8 +412,12 @@ fn execute(
             let bm = client.metadata(daily, s.range, 2);
             let am = client.metadata(ad, s.range, 0);
             for row in &mut table.rows {
-                if restricted(cm.as_ref(), "sessions") { row[1] = Cell::Empty; }
-                if restricted(bm.as_ref(), "sessions") { row[2] = Cell::Empty; }
+                if restricted(cm.as_ref(), "sessions") {
+                    row[1] = Cell::Empty;
+                }
+                if restricted(bm.as_ref(), "sessions") {
+                    row[2] = Cell::Empty;
+                }
             }
             let mapping = s.mapping();
             let preliminary = crate::quality::allow_rate(
@@ -403,7 +428,10 @@ fn execute(
                 s.range,
                 true,
             );
-            let hosts = preliminary && mapping.is_some_and(|m| client.verify_hosts(m, s.range));
+            let host_result = if preliminary {
+                mapping.map(|m| client.host_diagnostic(m, s.range)).transpose()
+            } else { Ok(None) };
+            let hosts = matches!(&host_result, Ok(Some(())));
             let allowed = crate::quality::allow_rate(
                 mapping,
                 cm.as_ref(),
@@ -416,7 +444,18 @@ fn execute(
                 for row in &mut table.rows {
                     row[5] = Cell::Empty;
                 }
-                table.notes.push("Birleşik oran hesaplanmadı: açık eşleme, tek doğrulanmış GA alan adı, aynı saat dilimi, tam dönem ve para birimi gerekli. Kaynak toplamları ayrı tutulur.".into());
+                table.notes.push("Birleşik oran hesaplanmadı; kaynak toplamları ayrı tutulur.".into());
+                if s.ad_site.is_none() {
+                    table.notes.push("AdSense tüm hesap seçili; tek site kapsamı gerekli.".into());
+                } else if let (Some(site), Some(domain)) = (&s.site, &s.ad_site) {
+                    if let Some(reason) = crate::quality::scope_issue(site, domain) { table.notes.push(reason.into()); }
+                } else {
+                    table.notes.push("Search Console domain mülkü seçilmedi.".into());
+                }
+                for reason in crate::quality::rate_blockers(mapping, cm.as_ref(), bm.as_ref(), am.as_ref(), s.range, hosts) {
+                    table.notes.push(reason.into());
+                }
+                if let Err(reason) = host_result { table.notes.push(format!("GA kapsam kontrolü: {reason}")); }
             } else {
                 table.notes.push("Birleşik oran: açık kaynak eşlemesi ve rapor döneminde tek gözlenen GA alan adı kontrol edildi. GA/AdSense kapsamı kullanıcının onayına dayanır.".into());
             }
@@ -494,10 +533,16 @@ fn decorate(
         for (row, name) in t.rows.iter_mut().zip(r.metrics) {
             let c = restricted(m, name);
             let p = restricted(old, name);
-            if c { row[1] = Cell::Empty; }
+            if c {
+                row[1] = Cell::Empty;
+            }
             if compare {
-                if p { row[2] = Cell::Empty; }
-                if c || p || !comparable_coverage { row[3] = Cell::Empty; }
+                if p {
+                    row[2] = Cell::Empty;
+                }
+                if c || p || !comparable_coverage {
+                    row[3] = Cell::Empty;
+                }
             }
         }
     } else {
@@ -505,13 +550,19 @@ fn decorate(
         let previous_col = offset + specs.len();
         for row in &mut t.rows {
             for (i, name) in r.metrics.iter().enumerate() {
-                if restricted(m, name) { row[offset + i] = Cell::Empty; }
+                if restricted(m, name) {
+                    row[offset + i] = Cell::Empty;
+                }
             }
             if compare {
                 let c = restricted(m, r.metrics[0]);
                 let p = restricted(old, r.metrics[0]);
-                if p { row[previous_col] = Cell::Empty; }
-                if c || p || !comparable_coverage { row[previous_col + 1] = Cell::Empty; }
+                if p {
+                    row[previous_col] = Cell::Empty;
+                }
+                if c || p || !comparable_coverage {
+                    row[previous_col + 1] = Cell::Empty;
+                }
             }
         }
     }
@@ -912,20 +963,38 @@ mod second_audit_regressions {
     #[test]
     fn restricted_revenue_is_blank_but_real_zero_and_other_metrics_survive() {
         let report = Report {
-            source: Source::Ga, name: "fixture", dims: &["pagePath"],
-            metrics: &["totalAdRevenue", "sessions"], compare: true, order_dim: true, special: None,
+            source: Source::Ga,
+            name: "fixture",
+            dims: &["pagePath"],
+            metrics: &["totalAdRevenue", "sessions"],
+            compare: true,
+            order_dim: true,
+            special: None,
         };
         let cur = Rows::from([(vec!["/a".into()], vec![0., 123.])]);
         let prev = Rows::from([(vec!["/a".into()], vec![20., 99.])]);
         let specs = [("Gelir", Kind::Money), ("Oturum", Kind::Int)];
         let old = complete();
-        let mut m = crate::google::ga_metadata(&json!({"metadata":{"currencyCode":"TRY","timeZone":"Europe/Istanbul","schemaRestrictionResponse":{"activeMetricRestrictions":[{"metricName":"totalAdRevenue","restrictedMetricTypes":["REVENUE_DATA"]}]}}}));
+        let mut m = crate::google::ga_metadata(
+            &json!({"metadata":{"currencyCode":"TRY","timeZone":"Europe/Istanbul","schemaRestrictionResponse":{"activeMetricRestrictions":[{"metricName":"totalAdRevenue","restrictedMetricTypes":["REVENUE_DATA"]}]}}}),
+        );
         let mut table = core::compose(&["Sayfa"], &specs, &cur, Some(&prev), true);
         decorate(&mut table, &report, &specs, Some(&m), Some(&old), true);
-        assert_eq!(table.rows[0], vec![Cell::Text("/a".into()), Cell::Empty, Cell::Number(123.), Cell::Number(20.), Cell::Empty]);
+        assert_eq!(
+            table.rows[0],
+            vec![
+                Cell::Text("/a".into()),
+                Cell::Empty,
+                Cell::Number(123.),
+                Cell::Number(20.),
+                Cell::Empty
+            ]
+        );
         let mut csv = vec![];
         core::write_csv(&mut csv, &table).unwrap();
-        assert!(String::from_utf8(csv).unwrap().contains("/a;;123;20,0000;;"));
+        assert!(String::from_utf8(csv)
+            .unwrap()
+            .contains("/a;;123;20,0000;;"));
         assert!(core::markdown_table(&table, 200).contains("| /a |  | 123 | 20,00 |  |"));
         m.restricted_metrics.clear();
         let mut table = core::compose(&["Sayfa"], &specs, &cur, Some(&prev), true);
@@ -936,14 +1005,22 @@ mod second_audit_regressions {
     #[test]
     fn partial_and_unknown_periods_suppress_delta_not_observed_counts() {
         let report = Report {
-            source: Source::Search, name: "fixture", dims: &[],
-            metrics: &["clicks"], compare: true, order_dim: true, special: None,
+            source: Source::Search,
+            name: "fixture",
+            dims: &[],
+            metrics: &["clicks"],
+            compare: true,
+            order_dim: true,
+            special: None,
         };
         let cur = Rows::from([(vec![], vec![400.])]);
         let prev = Rows::from([(vec![], vec![700.])]);
         let specs = [("Tıklama", Kind::Int)];
         let full = complete();
-        let partial = crate::quality::Metadata { partial: true, ..full.clone() };
+        let partial = crate::quality::Metadata {
+            partial: true,
+            ..full.clone()
+        };
         for current in [Some(&partial), None, Some(&full)] {
             let mut t = core::compose(&[], &specs, &cur, Some(&prev), true);
             decorate(&mut t, &report, &specs, current, Some(&full), true);
@@ -955,5 +1032,20 @@ mod second_audit_regressions {
                 assert_eq!(t.rows[0][3], Cell::Empty);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod host_diagnostic_tests {
+    use super::*;
+    #[test]
+    fn exact_www_other_and_multiple_hosts() {
+        let rows = |host: &str| Rows::from([(vec![host.into()], vec![10.])]);
+        assert!(diagnose_hosts(&rows("example.com"), "example.com").is_ok());
+        assert!(diagnose_hosts(&rows("www.example.com"), "example.com").unwrap_err().contains("www"));
+        assert!(diagnose_hosts(&rows("shop.example.com"), "example.com").unwrap_err().contains("tam eşleşmiyor"));
+        let mut multi = rows("example.com");
+        multi.extend(rows("shop.example.com"));
+        assert!(diagnose_hosts(&multi, "example.com").unwrap_err().contains("birden fazla"));
     }
 }
