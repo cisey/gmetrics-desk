@@ -9,3 +9,5 @@
 /package/
 
 ayarlar-rust-*.tmp
+
+.gmetrics-report-*.tmp

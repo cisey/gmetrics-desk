@@ -18,7 +18,10 @@ struct SecretFile {installed:Installed}
 struct OldToken {client_id:String,refresh_token:String,#[serde(default)] scopes:Vec<String>}
 #[derive(Deserialize)]
 struct TokenResponse {access_token:String,refresh_token:Option<String>,expires_in:Option<u64>,scope:Option<String>}
-pub struct Session {config:Installed,access:String,refresh:Option<String>,expires:Instant,remember:bool}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum SessionOrigin{Browser,WindowsVault,Python}
+impl SessionOrigin{pub fn label(self)->&'static str{match self{Self::Browser=>"Yeni tarayıcı girişi",Self::WindowsVault=>"Windows kasasından",Self::Python=>"Python oturumundan"}}}
+pub struct Session {config:Installed,access:String,refresh:Option<String>,expires:Instant,remember:bool,origin:SessionOrigin}
 fn random()->String{let mut bytes=[0u8;32];OsRng.fill_bytes(&mut bytes);URL_SAFE_NO_PAD.encode(bytes)}
 fn sufficient<'a>(scopes:impl Iterator<Item=&'a str>)->bool{
     let scopes:Vec<_>=scopes.collect();SCOPES.iter().all(|s|scopes.contains(s))
@@ -35,9 +38,10 @@ fn refresh(http:&Client,c:&Installed,r:&str)->Result<TokenResponse,String>{
     exchange(http,&[("grant_type","refresh_token"),("client_id",&c.client_id),("client_secret",&c.client_secret),("refresh_token",r)])
 }
 impl Session{
-    fn new(config:Installed,t:TokenResponse,old:Option<String>)->Self{
-        Self{config,access:t.access_token,refresh:t.refresh_token.or(old),expires:Instant::now()+Duration::from_secs(t.expires_in.unwrap_or(3600).min(86400).saturating_sub(60)),remember:false}
+    fn new(config:Installed,t:TokenResponse,old:Option<String>,origin:SessionOrigin)->Self{
+        Self{config,access:t.access_token,refresh:t.refresh_token.or(old),expires:Instant::now()+Duration::from_secs(t.expires_in.unwrap_or(3600).min(86400).saturating_sub(60)),remember:false,origin}
     }
+    pub fn origin(&self)->SessionOrigin{self.origin}
     pub fn invalidate(&mut self){self.expires=Instant::now();}
     pub fn token(&mut self,http:&Client)->Result<&str,String>{
         if Instant::now()>=self.expires{
@@ -73,20 +77,20 @@ fn remembered(mut session:Session,remember:bool,mut warnings:Vec<String>)->(Sess
     }
     (session,warnings)
 }
-pub fn connect(http:&Client,secret:&Path,old_token:Option<&Path>,remember:bool,control:&Control)->Result<(Session,Vec<String>),String>{
+pub fn connect(http:&Client,secret:&Path,old_token:Option<&Path>,remember:bool,fresh:bool,control:&Control)->Result<(Session,Vec<String>),String>{
     control.check()?;let config=load_config(secret)?;
     let mut warnings=vec![];
-    if remember && crate::credential::available(){
+    if !fresh && remember && crate::credential::available(){
         match crate::credential::read(&config.client_id){
-            Ok(Some(r))=>if let Ok(t)=refresh(http,&config,&r){control.check()?;return Ok(remembered(Session::new(config,t,Some(r)),true,warnings));},
+            Ok(Some(r))=>if let Ok(t)=refresh(http,&config,&r){control.check()?;return Ok(remembered(Session::new(config,t,Some(r),SessionOrigin::WindowsVault),true,warnings));},
             Ok(None)=>{},
             Err(e)=>warnings.push(e),
         }
     }
     control.check()?;
-    if let Some(old)=old_token.and_then(|p|fs::read(p).ok()).and_then(|b|serde_json::from_slice::<OldToken>(&b).ok()){
+    if let Some(old)=old_token.filter(|_|!fresh).and_then(|p|fs::read(p).ok()).and_then(|b|serde_json::from_slice::<OldToken>(&b).ok()){
         if old.client_id==config.client_id && !old.refresh_token.is_empty() && sufficient(old.scopes.iter().map(String::as_str)){
-            if let Ok(t)=refresh(http,&config,&old.refresh_token){control.check()?;return Ok(remembered(Session::new(config,t,Some(old.refresh_token)),remember,warnings));}
+            if let Ok(t)=refresh(http,&config,&old.refresh_token){control.check()?;return Ok(remembered(Session::new(config,t,Some(old.refresh_token),SessionOrigin::Python),remember,warnings));}
         }
     }
     control.check()?;
@@ -100,7 +104,7 @@ pub fn connect(http:&Client,secret:&Path,old_token:Option<&Path>,remember:bool,c
     auth.query_pairs_mut().append_pair("client_id",&config.client_id).append_pair("redirect_uri",&redirect)
         .append_pair("response_type","code").append_pair("scope",&SCOPES.join(" "))
         .append_pair("state",&state).append_pair("code_challenge",&challenge).append_pair("code_challenge_method","S256")
-        .append_pair("access_type","offline").append_pair("prompt","consent");
+        .append_pair("access_type","offline").append_pair("prompt",if fresh{"select_account consent"}else{"consent"});
     open::that(auth.as_str()).map_err(|_|"Varsayılan tarayıcı açılamadı")?;
     let deadline=Instant::now()+Duration::from_secs(180);
     let code=loop{
@@ -119,7 +123,7 @@ pub fn connect(http:&Client,secret:&Path,old_token:Option<&Path>,remember:bool,c
     control.check()?;
     let t=exchange(http,&[("grant_type","authorization_code"),("client_id",&config.client_id),("client_secret",&config.client_secret),("code",&code),("redirect_uri",&redirect),("code_verifier",&verifier)])?;
     control.check()?;
-    Ok(remembered(Session::new(config,t,None),remember,warnings))
+    Ok(remembered(Session::new(config,t,None,SessionOrigin::Browser),remember,warnings))
 }
 fn reply(s:&mut TcpStream,ok:bool){
     let body=if ok{"GMetrics Desk: Browser response received. Return to the app."}else{"GMetrics Desk: Invalid or denied response."};

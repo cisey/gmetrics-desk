@@ -10,7 +10,7 @@ const GA:&str="https://analyticsdata.googleapis.com/v1beta";
 const SC:&str="https://www.googleapis.com/webmasters/v3";
 const ADS:&str="https://adsense.googleapis.com/v2";
 #[derive(Default,Debug)]
-pub struct Resources{pub properties:BTreeMap<String,String>,pub sites:Vec<String>,pub accounts:BTreeMap<String,String>,pub ad_sites:BTreeMap<String,Vec<String>>,pub warnings:Vec<String>}
+pub struct Resources{pub properties:BTreeMap<String,String>,pub sites:Vec<String>,pub accounts:BTreeMap<String,String>,pub ad_sites:BTreeMap<String,Vec<String>>,pub warnings:Vec<String>,pub session_origin:String}
 pub struct GoogleClient{http:Client,session:Session,ad_zones:BTreeMap<String,String>,metadata:BTreeMap<(String,String,Range,u8),crate::quality::Metadata>,control:Control,requests:usize}
 fn meta_key(r:&Report,range:Range,mode:u8)->(String,String,Range,u8){(format!("{:?}",r.source),r.name.into(),range,mode)}
 fn array<'a>(v:&'a Value,k:&str)->&'a [Value]{v[k].as_array().map(Vec::as_slice).unwrap_or(&[])}
@@ -22,7 +22,7 @@ fn sc_url(site:&str)->Result<Url,String>{
     url.path_segments_mut().map_err(|_|"Search Console URL hatası")?.pop_if_empty().push(site).push("searchAnalytics").push("query");Ok(url)
 }
 impl GoogleClient{
-    pub fn connect(secret:&Path,old_token:Option<&Path>,remember:bool,control:Control)->Result<(Self,Vec<String>),String>{let http=auth::http_client()?;let (session,warnings)=auth::connect(&http,secret,old_token,remember,&control)?;Ok((Self{http,session,ad_zones:BTreeMap::new(),metadata:BTreeMap::new(),control,requests:0},warnings))}
+    pub fn connect(secret:&Path,old_token:Option<&Path>,remember:bool,fresh:bool,control:Control)->Result<(Self,Vec<String>),String>{let http=auth::http_client()?;let (session,warnings)=auth::connect(&http,secret,old_token,remember,fresh,&control)?;Ok((Self{http,session,ad_zones:BTreeMap::new(),metadata:BTreeMap::new(),control,requests:0},warnings))}
     pub fn clear_metadata(&mut self){self.metadata.clear();self.requests=0;}
     pub fn report_metadata(&self,r:&Report,range:Range,mode:u8)->Option<crate::quality::Metadata>{self.metadata.get(&meta_key(r,range,mode)).cloned()}
     fn send(&mut self,request:RequestBuilder)->Result<Value,String>{
@@ -75,7 +75,7 @@ impl GoogleClient{
         Err("Google kaynak sayfalama sınırı".into())
     }
     pub fn resources(&mut self)->Result<Resources,String>{
-        let mut out=Resources::default();let mut failed=0;
+        let mut out=Resources{session_origin:self.session.origin().label().into(),..Default::default()};let mut failed=0;
         match self.pages(&format!("{ADMIN}/accountSummaries"),"accountSummaries",200){
             Ok(items)=>for a in items{for p in array(&a,"propertySummaries"){if let Some(id)=p["property"].as_str(){if resource(id,"properties/").is_ok(){let label=format!("{} ({})",p["displayName"].as_str().unwrap_or("GA4"),id.rsplit('/').next().unwrap_or(id));out.properties.insert(label,id.into());}}}},
             Err(e)=>{failed+=1;out.warnings.push(format!("GA4: {e}"));}

@@ -28,3 +28,5 @@ Ek çevrimdışı kontrol (PowerShell):
 Yeni paketlerde BUILD_COMMIT.txt dosyası derlenen kaynak commit'ini gösterir. Test sonucu bildirirken bu kimliği ekleyin.
 
 Ek denetim: farklı GA4 mülkleri arasında geçiş yapın; eski SC/AdSense sitesi sessizce kalmamalı. Birden fazla adayda manuel seçim beklenir. AdSense site eşleşmezse açıkça site veya tüm hesap seçin. Bağlantı kesilince ekrandaki raporlar temizlenir; önceden dışa aktarılmış dosyalar silinmez.
+
+Denetim kabulü: yeni tarayıcı girişiyle farklı hesabı seçin; yerel kasa silmenin Google iznini iptal etmediğini kontrol edin. Tema ve çıktı klasörünü değiştirip yeniden açın. Birden fazla raporu farklı başlıklarla sıralayın; CSV ve Markdown sırası aynı olmalı. Zararsız geniş karakterli formül benzeri metinleri Excel'de aç/kaydet/aç ile kontrol edin. Kimlik dosyalarını Git deposunun dışındaki özel bir klasörde tutun. CSV güvenliği kullanılan elektronik tablo uygulamasına bağlıdır.

@@ -24,3 +24,5 @@ ayarlar-rust.json.tmp
 rust/target/
 
 ayarlar-rust-*.tmp
+
+.gmetrics-report-*.tmp

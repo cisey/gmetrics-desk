@@ -48,7 +48,7 @@ fn split_daily_table(clean:&Rows,bot:&Rows)->Table{
         rows:keys.into_iter().filter_map(|k|Some(vec![Cell::Text(k.first()?.clone()),core::metric_cell(clean,&k,0,Kind::Int),core::metric_cell(clean,&k,1,Kind::Int),core::metric_cell(bot,&k,0,Kind::Int),core::metric_cell(bot,&k,1,Kind::Int)])).collect(),..Default::default()}
 }
 fn split_summary_table(r:&Report,all:&Rows,clean:&Rows,bot:&Rows,prev:Option<&Rows>)->Table{
-    let mut t=Table{cols:vec![col("Metrik",Kind::Text),col("Temiz",Kind::Text),col("Şüpheli (Direct/Unassigned)",Kind::Text),col("Toplam",Kind::Text)],..Default::default()};
+    let mut t=Table{cols:vec![col("Metrik",Kind::Text),col("Temiz",Kind::Text),col("Dışlanan kanallar",Kind::Text),col("Toplam",Kind::Text)],..Default::default()};
     if prev.is_some(){t.cols.extend([col("Temiz (önceki dönem)",Kind::Text),col("Temiz değişim",Kind::Delta)]);}
     for (i,m) in r.metrics.iter().enumerate(){let (label,k)=metric(m);let c=core::metric_cell(clean,&[],i,k);
         let mut row=vec![Cell::Text(label.into()),core::display_cell(&c,k),core::display_cell(&core::metric_cell(bot,&[],i,k),k),core::display_cell(&core::metric_cell(all,&[],i,k),k)];
@@ -150,7 +150,10 @@ pub fn fetch(client:&mut impl ReportApi,s:&Selection,mut should_cancel:impl FnMu
     client.begin_fetch();let mut cache=Cache::default();
     for r in REPORTS.iter().filter(|r|match r.source{Source::Ga=>s.property.is_some(),Source::Search=>s.site.is_some(),Source::Ads=>s.account.is_some(),Source::Combined=>s.property.is_some()&&s.account.is_some()}){
         if should_cancel(){return false;}
-        let result=execute(client,r,s,&mut cache);
+        let result=execute(client,r,s,&mut cache).map(|mut table|{
+            if matches!(r.source,Source::Ga|Source::Combined){table.notes.push(format!("Kanal ayrımı: {}. Bot tespiti değildir.",crate::settings::effective_channels(&s.channels).join(", ")));}
+            table
+        });
         if should_cancel(){return false;}
         on_result(ReportResult{report:*r,result});
     }

@@ -59,3 +59,5 @@ Dot'un 16 Aralık 2026 tarihli 17 bulgusu [AUDIT_TRACKER.md](AUDIT_TRACKER.md) d
 Denetim 2: GMD-02/03 kapsam ve saat dilimi güvenlik kapısı; gerçek kaynak doğrulaması olmadan AD+GA oranı boş. UI kaynakları elle seçilir; benzer ad yalnız öneridir. Kaynak metadata ve bilinmeyen/farklı para birimi açıklamaları; SC final veri ve kısmi gün uyarısı. Ayrıntı ve kalan işler AUDIT_TRACKER.md. Bu değişiklikler gerçek hesapta henüz doğrulanmadı.
 
 Denetim 3: sınırlı retry ve iptal kontrolleri, günlük bağımlılık hatalarının yeniden istenmemesi, yanlış metrik sütunu mutasyon kontrolü. Blocking HTTP anında kesilemez; Windows ve gerçek Google ölçümü gerekli. Ayrıntı AUDIT_TRACKER.md.
+
+Denetim 4: açık yeni hesap girişi, yerel oturum kaynağı, CSV/Markdown kaçışı, atomik çıktı, görünümle aynı dışa aktarma sırası, kalıcı tema ve klasör, etkin kanal listesi ve paket izin listesi. AUDIT_TRACKER.md'de kalan testler açık tutulur.

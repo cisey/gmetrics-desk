@@ -1,6 +1,6 @@
 use crate::{client::{GoogleClient,Resources},engine::{self,Selection,ReportResult}};
 use std::{path::PathBuf,sync::{mpsc::{self,Receiver,Sender},Arc,atomic::{AtomicBool,Ordering}},thread};
-pub enum Command{Connect{dir:PathBuf,remember:bool,reuse_python:bool},Fetch(Selection),Disconnect}
+pub enum Command{Connect{dir:PathBuf,remember:bool,reuse_python:bool,fresh:bool},Fetch(Selection),Disconnect}
 pub enum Event{Connected(Resources),Report(ReportResult),Finished{complete:bool},Failed(String),Disconnected}
 pub struct Worker{pub commands:Sender<Command>,pub events:Receiver<Event>,cancel:Arc<AtomicBool>}
 impl Worker{
@@ -11,11 +11,11 @@ impl Worker{
             let mut client=None;
             for cmd in rx{
                 match cmd{
-                    Command::Connect{dir,remember,reuse_python}=>{
+                    Command::Connect{dir,remember,reuse_python,fresh}=>{
                         client=None;
                         let old=dir.join("token.json");
                         let control=crate::request_control::Control::new(cancelled.clone());
-                        let result=GoogleClient::connect(&dir.join("client_secret.json"),reuse_python.then_some(old.as_path()),remember,control).and_then(|(mut c,warnings)|{let mut resources=c.resources()?;resources.warnings.extend(warnings);client=Some(c);Ok(resources)});
+                        let result=GoogleClient::connect(&dir.join("client_secret.json"),reuse_python.then_some(old.as_path()),remember,fresh,control).and_then(|(mut c,warnings)|{let mut resources=c.resources()?;resources.warnings.extend(warnings);client=Some(c);Ok(resources)});
                         if tx.send(match result{Ok(r)=>Event::Connected(r),Err(e)=>Event::Failed(e)}).is_err(){break;}
                     }
                     Command::Fetch(selection)=>{

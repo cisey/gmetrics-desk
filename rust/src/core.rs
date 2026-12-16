@@ -167,7 +167,7 @@ pub fn match_site<'a>(property:&str, candidates:&'a [String])->Option<&'a str>{
 }
 fn csv_text(s:&str)->String {
     // Prevent spreadsheet formula execution from untrusted dimensions.
-    if s.trim_start_matches(|c:char|c.is_whitespace()||c=='\u{feff}').starts_with(['=','+','-','@']) || s.starts_with(['\t','\r','\n']) {format!("'{s}")} else {s.into()}
+    if s.trim_start_matches(|c:char|c.is_whitespace()||c.is_control()||matches!(c,'\u{feff}'|'\u{200b}'|'\u{2060}')).starts_with(['=','+','-','@','＝','＋','－','＠']) || s.starts_with(['\t','\r','\n']) {format!("'{s}")} else {s.into()}
 }
 pub fn write_csv<W:Write>(mut out:W,t:&Table)->Result<(),Box<dyn std::error::Error>> {
     out.write_all(&[0xef,0xbb,0xbf])?;
@@ -182,8 +182,28 @@ pub fn write_csv<W:Write>(mut out:W,t:&Table)->Result<(),Box<dyn std::error::Err
     }).collect();if !t.notes.is_empty(){record.push(csv_text(&t.notes.join(" | ")));}w.write_record(record)?;}
     w.flush()?;Ok(())
 }
+pub fn markdown_escape(s:&str)->String{
+    let mut out=String::new();
+    for c in s.chars(){
+        match c{
+            '\r'|'\n'|'\t'=>' '.to_string(),
+            _=>String::new(),
+        };
+        match c{
+            '\r'|'\n'|'\t'=>out.push(' '),
+            '|'=>out.push('/'),
+            '&'=>out.push_str("&amp;"),
+            '<'=>out.push_str("&lt;"),
+            '>'=>out.push_str("&gt;"),
+            '\\'|'['|']'|'('|')'|'!'|'*'|'_'|'`'|'#'|'~'=>{out.push('\\');out.push(c);}
+            c if c.is_control()=>out.push(' '),
+            _=>out.push(c),
+        }
+    }
+    out
+}
 pub fn markdown_table(t:&Table, limit:usize)->String{
-    fn esc(s:&str)->String{s.replace('|',"/").replace(['\r','\n']," ")}
+    let esc=markdown_escape;
     let mut out=String::new();
     for note in &t.notes{out.push_str(&format!("- {}\n",esc(note)));}
     if !t.notes.is_empty(){out.push('\n');}
@@ -246,5 +266,51 @@ mod observed_value_tests{
         let old=Rows::from([(vec!["/a".into()],vec![20.])]);
         let t=compose(&["Sayfa"],&[("Kazanç",Kind::Money)],&Rows::new(),Some(&old),false);
         assert_eq!(t.rows[0],vec![Cell::Text("/a".into()),Cell::Empty,Cell::Number(20.),Cell::Empty]);
+    }
+}
+
+pub fn compare_cells(a:&Cell,b:&Cell)->std::cmp::Ordering{
+    use std::cmp::Ordering;
+    fn turkish(s:&str)->Vec<u32>{
+        let alphabet="abcçdefgğhıijklmnoöprsştuüvyz";
+        s.chars().flat_map(|c|match c{'I'=>vec!['ı'],'İ'=>vec!['i'],_=>c.to_lowercase().collect()}).map(|c|alphabet.chars().position(|a|a==c).map(|n|n as u32+1).unwrap_or(100+c as u32)).collect()
+    }
+    match(a,b){
+        (Cell::Number(a),Cell::Number(b))=>a.total_cmp(b),
+        (Cell::Text(a),Cell::Text(b))=>turkish(a).cmp(&turkish(b)).then_with(||a.cmp(b)),
+        (Cell::Empty,Cell::Empty)|(Cell::New,Cell::New)=>Ordering::Equal,
+        (Cell::Empty,_)=>Ordering::Less,(_,Cell::Empty)=>Ordering::Greater,
+        (Cell::New,_)=>Ordering::Greater,(_,Cell::New)=>Ordering::Less,
+        (Cell::Text(_),_)=>Ordering::Greater,(_,Cell::Text(_))=>Ordering::Less,
+    }
+}
+pub fn sort_table(t:&mut Table,column:usize,ascending:bool){
+    let mut indices:Vec<_>=(0..t.rows.len()).collect();
+    indices.sort_by(|a,b|{
+        let order=match(t.rows[*a].get(column),t.rows[*b].get(column)){(Some(a),Some(b))=>compare_cells(a,b),_=>std::cmp::Ordering::Equal};
+        if ascending{order}else{order.reverse()}
+    });
+    let mut rows:Vec<_>=std::mem::take(&mut t.rows).into_iter().map(Some).collect();
+    t.rows=indices.iter().map(|&i|rows[i].take().expect("unique row index")).collect();
+    if !t.row_invert.is_empty(){let old=std::mem::take(&mut t.row_invert);t.row_invert=indices.iter().map(|&i|old.get(i).copied().unwrap_or(t.invert_delta)).collect();}
+}
+#[cfg(test)]
+mod export_safety_tests{
+    use super::*;
+    #[test]fn wide_formulas_and_numeric_negative(){
+        for s in ["＝audit"," \u{feff}＋audit","＠audit","\u{200b}－audit","\tlabel"]{assert_eq!(csv_text(s),format!("'{s}"));}
+        let t=Table{cols:vec![Column{label:"value".into(),kind:Kind::Money}],rows:vec![vec![Cell::Number(-12.5)]],..Default::default()};
+        let mut bytes=vec![];write_csv(&mut bytes,&t).unwrap();
+        assert!(String::from_utf8(bytes).unwrap().contains("\r\n-12,5000\r\n"));
+    }
+    #[test]fn markdown_escapes_untrusted_markup(){
+        let s=markdown_escape("<img src=x> [link](https://example.com) ![image] # *x* |");
+        assert!(!s.contains("<img"));assert!(s.contains("&lt;img"));assert!(s.contains("\\[link\\]"));assert!(s.contains("\\!"));assert!(!s.contains('|'));
+    }
+    #[test]fn sort_preserves_row_metadata_and_export_order(){
+        let mut t=Table{cols:vec![Column{label:"Ad".into(),kind:Kind::Text}],rows:vec![vec![Cell::Text("İstanbul".into())],vec![Cell::Text("Isparta".into())]],row_invert:vec![true,false],..Default::default()};
+        sort_table(&mut t,0,true);assert_eq!(t.rows[0][0],Cell::Text("Isparta".into()));assert_eq!(t.row_invert,vec![false,true]);
+        let md=markdown_table(&t,1);assert!(md.contains("Isparta"));assert!(!md.contains("İstanbul"));
+        sort_table(&mut t,0,false);assert_eq!(t.rows[0][0],Cell::Text("İstanbul".into()));assert_eq!(t.row_invert,vec![true,false]);
     }
 }

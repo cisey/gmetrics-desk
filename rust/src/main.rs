@@ -1,20 +1,21 @@
 #![cfg_attr(all(target_os="windows",not(debug_assertions)),windows_subsystem="windows")]
 use eframe::egui;
 use gmetrics_desk::{client::Resources,core::{self,Cell,Kind,Table,RANGES},engine::Selection,export::{self,Snapshot,Tables},reports::{REPORTS,Source},settings::{self,Settings,NONE,ALL,MODES},worker::{Command,Event,Worker}};
-use std::{cmp::Ordering,path::PathBuf,sync::mpsc::TryRecvError,time::Duration};
+use std::{collections::BTreeMap,path::PathBuf,sync::mpsc::TryRecvError,time::Duration};
 
 #[derive(PartialEq,Eq)]enum Busy{Idle,Connect,Fetch,Disconnect}
 struct Desk{
     cfg:Settings,dir:String,out:String,worker:Worker,resources:Resources,connected:bool,busy:Busy,status:String,
     tables:Tables,snapshot:Option<Snapshot>,selected:Option<String>,source:usize,sort:Option<(usize,bool)>,order:Vec<usize>,theme_dark:bool,
-    done:usize,total:usize,worker_alive:bool,cancel_requested:bool,
+    done:usize,total:usize,worker_alive:bool,cancel_requested:bool,fresh_login:bool,settings_dir:PathBuf,last_saved:Settings,sorts:BTreeMap<String,(usize,bool)>,
 }
 impl Default for Desk{
     fn default()->Self{
         let dir=settings::data_dir();let (mut cfg,warning)=Settings::load(&dir);
         let today=chrono::Local::now().date_naive();let r=core::resolve_range("Son 7 gün","","",today).unwrap_or((today,today));
         if cfg.start.is_empty(){cfg.start=r.0.to_string();}if cfg.end.is_empty(){cfg.end=r.1.to_string();}
-        Self{cfg,dir:dir.display().to_string(),out:dir.join("ciktilar").display().to_string(),worker:Worker::start(),resources:Resources::default(),connected:false,busy:Busy::Idle,status:warning.unwrap_or_else(||"Google hesabına bağlanın.".into()),tables:Tables::new(),snapshot:None,selected:None,source:0,sort:None,order:vec![],theme_dark:false,done:0,total:0,worker_alive:true,cancel_requested:false}
+        let out=cfg.output_dir.clone().unwrap_or_else(||dir.join("ciktilar").display().to_string());let theme_dark=cfg.theme_dark;let last_saved=cfg.clone();
+        Self{cfg,dir:dir.display().to_string(),out,worker:Worker::start(),resources:Resources::default(),connected:false,busy:Busy::Idle,status:warning.unwrap_or_else(||"Google hesabına bağlanın.".into()),tables:Tables::new(),snapshot:None,selected:None,source:0,sort:None,order:vec![],theme_dark,done:0,total:0,worker_alive:true,cancel_requested:false,fresh_login:false,settings_dir:dir,last_saved,sorts:BTreeMap::new()}
     }
 }
 fn choice(ui:&mut egui::Ui,id:&str,label:&str,current:&mut String,items:impl IntoIterator<Item=String>)->bool{
@@ -23,10 +24,15 @@ fn choice(ui:&mut egui::Ui,id:&str,label:&str,current:&mut String,items:impl Int
     egui::ComboBox::from_id_salt(id).selected_text(current.as_str()).width(230.).show_ui(ui,|ui|{for s in items{ui.selectable_value(current,s.clone(),s);}});
     *current!=before
 }
-fn cmp(a:&Cell,b:&Cell)->Ordering{
-    match(a,b){(Cell::Number(a),Cell::Number(b))=>a.total_cmp(b),(Cell::Text(a),Cell::Text(b))=>a.to_lowercase().cmp(&b.to_lowercase()),(Cell::Empty,Cell::Empty)|(Cell::New,Cell::New)=>Ordering::Equal,(Cell::Empty,_)=>Ordering::Less,(_,Cell::Empty)=>Ordering::Greater,(Cell::New,_)=>Ordering::Greater,(_,Cell::New)=>Ordering::Less,(Cell::Text(_),_)=>Ordering::Greater,(_,Cell::Text(_))=>Ordering::Less}
-}
 impl Desk{
+    fn persist_preferences(&mut self){
+        self.cfg.theme_dark=self.theme_dark;
+        if !self.out.trim().is_empty(){self.cfg.output_dir=Some(self.out.clone());}
+        if self.cfg!=self.last_saved && self.settings_dir.join("client_secret.json").is_file(){
+            self.last_saved=self.cfg.clone();
+            if let Err(e)=self.cfg.save(&self.settings_dir){self.status=format!("Ayar kaydı başarısız: {e}");}
+        }
+    }
     fn domains(&self)->Vec<String>{self.resources.accounts.get(&self.cfg.ad).and_then(|id|self.resources.ad_sites.get(id)).cloned().unwrap_or_default()}
     fn mapping(&self)->Option<gmetrics_desk::quality::ScopeMapping>{
         let m=gmetrics_desk::quality::ScopeMapping{property:self.resources.properties.get(&self.cfg.prop)?.clone(),site:self.cfg.site.clone(),account:self.resources.accounts.get(&self.cfg.ad)?.clone(),ad_site:self.cfg.ad_site.clone()};
@@ -48,7 +54,7 @@ impl Desk{
             Ok(Event::Report(r))=>{let key=export::title(&r.report);let first=self.selected.is_none()&&r.result.is_ok();let refresh=self.selected.as_ref()==Some(&key);self.tables.insert(key.clone(),r.result);self.done+=1;if first{self.selected=Some(key);self.source=match r.report.source{Source::Ga=>0,Source::Search=>1,Source::Ads=>2,Source::Combined=>3};self.sort=None;self.reorder();}else if refresh{self.reorder();}}
             Ok(Event::Finished{complete})=>{self.busy=Busy::Idle;self.cancel_requested=false;if let Some(s)=self.snapshot.as_mut(){s.complete=complete;}let failures=self.tables.values().filter(|t|t.is_err()).count();self.status=format!("{}{} rapor hazır · {} hata",if complete{""}else{"Durduruldu · "},self.tables.len()-failures,failures);}
             Ok(Event::Failed(e))=>{if self.busy==Busy::Connect{self.connected=false;}self.busy=Busy::Idle;self.cancel_requested=false;self.status=e;}
-            Ok(Event::Disconnected)=>{self.connected=false;self.resources=Resources::default();self.tables.clear();self.snapshot=None;self.selected=None;self.order.clear();self.sort=None;self.busy=Busy::Idle;self.status="Google bağlantısı kapatıldı. Ekrandaki raporlar temizlendi; kaydedilmiş dosyalar korunuyor.".into();}
+            Ok(Event::Disconnected)=>{self.connected=false;self.resources=Resources::default();self.tables.clear();self.snapshot=None;self.selected=None;self.order.clear();self.sort=None;self.sorts.clear();self.busy=Busy::Idle;self.status="Google bağlantısı kapatıldı. Ekrandaki raporlar temizlendi; kaydedilmiş dosyalar korunuyor.".into();}
             Err(TryRecvError::Empty)=>break,
             Err(TryRecvError::Disconnected)=>{self.worker_alive=false;self.connected=false;self.busy=Busy::Idle;self.status="Arka plan işçisi kapandı; uygulamayı yeniden açın.".into();break;}
         }}
@@ -62,7 +68,7 @@ impl Desk{
         let s=Selection{property:self.resources.properties.get(&self.cfg.prop).cloned(),site:self.resources.sites.iter().find(|v|*v==&self.cfg.site).cloned(),account:self.resources.accounts.get(&self.cfg.ad).cloned(),ad_site:(self.cfg.ad_site!=ALL).then(||self.cfg.ad_site.clone()),range,previous,mode:self.cfg.mode as u8,channels:self.cfg.excluded_channels.clone(),confirmed_mapping:self.cfg.confirmed_mapping.clone().filter(|m|self.mapping().as_ref()==Some(m))};
         self.total=REPORTS.iter().filter(|r|match r.source{Source::Ga=>s.property.is_some(),Source::Search=>s.site.is_some(),Source::Ads=>s.account.is_some(),Source::Combined=>s.property.is_some()&&s.account.is_some()}).count();
         if self.total==0{self.status="En az bir Google kaynağı seçin.".into();return;}
-        self.tables.clear();self.selected=None;self.order.clear();self.sort=None;self.done=0;
+        self.tables.clear();self.selected=None;self.order.clear();self.sort=None;self.sorts.clear();self.done=0;
         self.snapshot=Some(Snapshot{settings:self.cfg.clone(),range,previous,complete:false,expected:self.total});
         self.worker.reset_cancel();self.cancel_requested=false;
         let warning=self.cfg.save(&PathBuf::from(&self.dir)).err();
@@ -71,7 +77,7 @@ impl Desk{
     }
     fn table(&self)->Option<&Table>{self.selected.as_ref().and_then(|n|self.tables.get(n)).and_then(|t|t.as_ref().ok())}
     fn reorder(&mut self){
-        let order=if let Some(t)=self.table(){let mut order:Vec<_>=(0..t.rows.len()).collect();if let Some((i,asc))=self.sort{order.sort_by(|a,b|{let c=match(t.rows[*a].get(i),t.rows[*b].get(i)){(Some(a),Some(b))=>cmp(a,b),_=>Ordering::Equal};if asc{c}else{c.reverse()}});}order}else{vec![]};self.order=order;
+        self.order=self.table().map(|t|(0..t.rows.len()).collect()).unwrap_or_default();
     }
     fn save_csv(&mut self){
         if self.out.trim().is_empty(){self.status="Çıktı klasörü boş olamaz.".into();return;}
@@ -92,18 +98,23 @@ impl eframe::App for Desk{
         egui::TopBottomPanel::top("controls").show(ctx,|ui|{
             ui.horizontal(|ui|{
                 ui.heading("GMetrics Desk");
-                ui.label(if self.connected{"● Bağlı"}else{"○ Bağlı değil"});
+                ui.label(if self.connected{format!("● Bağlı · {}",self.resources.session_origin)}else{"○ Bağlı değil".into()});
                 if ui.checkbox(&mut self.theme_dark,"Koyu tema").changed(){ctx.set_visuals(if self.theme_dark{egui::Visuals::dark()}else{egui::Visuals::light()});}
                 if ui.add_enabled(idle&&self.worker_alive,egui::Button::new(if self.connected{"Bağlantıyı kes"}else{"Google'a bağlan"})).clicked(){
                     if self.connected{self.send(Command::Disconnect,Busy::Disconnect);}else{
                         let dir=PathBuf::from(self.dir.trim());
                         if dir.join("client_secret.json").is_file(){
                             self.dir=dir.display().to_string();
-                            if self.tables.is_empty(){self.out=dir.join("ciktilar").display().to_string();}let remember=self.cfg.remember;let reuse_python=self.cfg.reuse_python;
-                            let (cfg,warning)=Settings::load(&dir);if cfg.prop!=NONE||dir.join("ayarlar-rust.json").exists()||dir.join("ayarlar.json").exists(){self.cfg=cfg;}
+                            let remember=self.cfg.remember;let reuse_python=self.cfg.reuse_python;let fresh=self.fresh_login;
+                            let (cfg,warning)=Settings::load(&dir);
+                            if dir!=self.settings_dir{
+                                self.cfg=cfg;self.settings_dir=dir.clone();self.last_saved=self.cfg.clone();
+                                if let Some(out)=&self.cfg.output_dir{self.out=out.clone();}
+                            }
                             self.cfg.remember=remember;self.cfg.reuse_python=reuse_python;
+                            if fresh{self.cfg.confirmed_mapping=None;self.cfg.prop=NONE.into();self.cfg.site=NONE.into();self.cfg.ad=NONE.into();self.cfg.ad_site=ALL.into();}
                             self.status=warning.unwrap_or_else(||"Google bağlantısı açılıyor…".into());
-                            self.worker.reset_cancel();self.cancel_requested=false;self.send(Command::Connect{dir,remember,reuse_python},Busy::Connect);}
+                            self.worker.reset_cancel();self.cancel_requested=false;self.send(Command::Connect{dir,remember,reuse_python,fresh},Busy::Connect);}
                         else{self.status="Seçilen klasörde client_secret.json bulunamadı.".into();}
                     }
                 }
@@ -111,15 +122,17 @@ impl eframe::App for Desk{
             ui.add_enabled_ui(idle&&!self.connected,|ui|{
                 ui.horizontal(|ui|{ui.label("Kimlik / ayar klasörü");ui.add(egui::TextEdit::singleline(&mut self.dir).desired_width(420.));});
                 ui.horizontal_wrapped(|ui|{
-                    ui.checkbox(&mut self.cfg.reuse_python,"Eski Python oturumunu kullan");
+                    ui.checkbox(&mut self.fresh_login,"Başka hesapla / yeni tarayıcı girişi");
+                    ui.add_enabled(!self.fresh_login,egui::Checkbox::new(&mut self.cfg.reuse_python,"Eski Python oturumunu kullan"));
                     if gmetrics_desk::credential::available(){
                         ui.checkbox(&mut self.cfg.remember,"Windows'ta oturumu hatırla");
-                        if ui.button("Kayıtlı Rust oturumunu sil").clicked(){
+                        if ui.button("Yalnız yerel Rust kaydını sil").clicked(){
                             self.status=match gmetrics_desk::auth::forget(&PathBuf::from(&self.dir).join("client_secret.json")){
-                                Ok(())=>{self.cfg.remember=false;match self.cfg.save(&PathBuf::from(&self.dir)){Ok(())=>"Windows'taki Rust oturumu silindi. Python tokenı değiştirilmedi.".into(),Err(e)=>format!("Oturum silindi; {e}")}},Err(e)=>e
+                                Ok(())=>{self.cfg.remember=false;self.cfg.reuse_python=false;self.fresh_login=true;match self.cfg.save(&self.settings_dir){Ok(())=>"Windows'taki Rust kaydı silindi. Sonraki giriş yeni tarayıcıdan; Python tokenı ve Google izinleri değiştirilmedi.".into(),Err(e)=>format!("Oturum silindi; {e}")}},Err(e)=>e
                             };
                         }
                     }
+                    ui.hyperlink_to("Google erişim izinlerini yönet","https://myaccount.google.com/connections");
                 });
             });
             ui.separator();
@@ -156,7 +169,7 @@ impl eframe::App for Desk{
                 });
             });
             match self.range(){Ok((s,e))=>{ui.label(format!("{s} → {e}"));if self.cfg.compare{if let Some((ps,pe))=core::previous((s,e)){ui.small(format!("Önceki dönem: {ps} → {pe}"));}}}Err(e)=>{ui.colored_label(egui::Color32::RED,e);}}
-            ui.small("Direct / Unassigned bir kanal önayarıdır; gerçek ziyaretçileri de içerebilir.");
+            ui.small(format!("Kanal bazlı ayrım (bot tespiti değil). Dışlanan: {}",settings::effective_channels(&self.cfg.excluded_channels).join(", ")));
             if self.busy==Busy::Fetch{
                 ui.horizontal(|ui|{
                     ui.add(egui::ProgressBar::new(self.done as f32/self.total.max(1) as f32).desired_width(260.).text(format!("{} / {}",self.done,self.total)));
@@ -189,7 +202,7 @@ impl eframe::App for Desk{
             egui::ScrollArea::vertical().show(ui,|ui|{
                 for r in REPORTS.iter().filter(|r|r.source==source){
                     let name=export::title(r);let prefix=match self.tables.get(&name){Some(Ok(_))=>"✓ ",Some(Err(_))=>"! ",None=>""};
-                    if ui.selectable_label(self.selected.as_ref()==Some(&name),format!("{prefix}{}",r.name)).clicked(){self.selected=Some(name);self.sort=None;self.reorder();}
+                    if ui.selectable_label(self.selected.as_ref()==Some(&name),format!("{prefix}{}",r.name)).clicked(){self.sort=self.sorts.get(&name).copied();self.selected=Some(name);self.reorder();}
                 }
             });
         });
@@ -221,12 +234,17 @@ impl eframe::App for Desk{
                     Some(Err(e))=>{ui.colored_label(egui::Color32::RED,e);}
                     None=>{ui.label("Bu rapor henüz getirilmedi.");}
                 }
-                if let Some(i)=clicked{self.sort=Some((i,!matches!(self.sort,Some((j,true)) if j==i)));self.reorder();}
+                if let Some(i)=clicked{
+                    let asc=!matches!(self.sort,Some((j,true)) if j==i);
+                    if let Some(Ok(t))=self.tables.get_mut(&name){core::sort_table(t,i,asc);}
+                    self.sort=Some((i,asc));self.sorts.insert(name.clone(),(i,asc));self.reorder();
+                }
             }else{ui.heading("Raporlarınız burada görünecek");ui.label("Google hesabına bağlanın, kaynakları seçin ve Getir düğmesine basın.");}
         });
+        self.persist_preferences();
     }
 }
 fn main()->eframe::Result<()>{
     if std::env::args_os().any(|a|a=="--self-test"){std::process::exit(if gmetrics_desk::smoke::run().is_ok(){0}else{1});}
-    eframe::run_native("GMetrics Desk",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1180.,780.]).with_min_inner_size([760.,500.]),..Default::default()},Box::new(|cc|{cc.egui_ctx.set_visuals(egui::Visuals::light());Ok(Box::new(Desk::default()))}))
+    eframe::run_native("GMetrics Desk",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1180.,780.]).with_min_inner_size([760.,500.]),..Default::default()},Box::new(|cc|{let desk=Desk::default();cc.egui_ctx.set_visuals(if desk.theme_dark{egui::Visuals::dark()}else{egui::Visuals::light()});Ok(Box::new(desk))}))
 }

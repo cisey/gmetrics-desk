@@ -51,6 +51,13 @@ jobs:
           "${{ github.sha }}" | Set-Content -Encoding ascii package/BUILD_COMMIT.txt
           $hash = (Get-FileHash package/gmetrics-desk.exe -Algorithm SHA256).Hash.ToLower()
           "$hash  gmetrics-desk.exe" | Set-Content -Encoding ascii package/SHA256SUMS.txt
+      - name: Verify exact allowed package contents
+        shell: pwsh
+        run: |
+          $expected = @("BUILD_COMMIT.txt","Cargo.lock","gmetrics-desk.exe","SHA256SUMS.txt","WINDOWS_TEST.md")
+          $actual = @(Get-ChildItem package -Force | ForEach-Object { $_.Name } | Sort-Object)
+          if (Compare-Object ($expected | Sort-Object) $actual) { throw "Unexpected package contents" }
+          if ((Get-Content package/BUILD_COMMIT.txt).Trim() -ne "${{ github.sha }}") { throw "Wrong build commit" }
       - uses: actions/upload-artifact@v4
         with:
           name: gmetrics-desk-rust-preview-windows

@@ -4,14 +4,14 @@ use std::{fs,io::Write,path::{Path,PathBuf}};
 pub const NONE:&str="(Yok)";
 pub const ALL:&str="(Tüm hesap)";
 pub const MODES:[&str;3]=["Tümü","Temiz trafik","Direct / Unassigned"];
-#[derive(Clone,Debug,Serialize,Deserialize)]
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(default)]
 pub struct Settings{
     pub prop:String,pub site:String,pub ad:String,pub ad_site:String,
-    pub range:String,pub start:String,pub end:String,pub compare:bool,pub mode:usize,pub excluded_channels:Vec<String>,pub remember:bool,pub reuse_python:bool,pub confirmed_mapping:Option<crate::quality::ScopeMapping>,
+    pub range:String,pub start:String,pub end:String,pub compare:bool,pub mode:usize,pub excluded_channels:Vec<String>,pub remember:bool,pub reuse_python:bool,pub confirmed_mapping:Option<crate::quality::ScopeMapping>,pub theme_dark:bool,pub output_dir:Option<String>,
 }
 impl Default for Settings{
-    fn default()->Self{Self{prop:NONE.into(),site:NONE.into(),ad:NONE.into(),ad_site:ALL.into(),range:"Son 7 gün".into(),start:String::new(),end:String::new(),compare:true,mode:0,excluded_channels:vec!["Direct".into(),"Unassigned".into()],remember:false,reuse_python:true,confirmed_mapping:None}}
+    fn default()->Self{Self{prop:NONE.into(),site:NONE.into(),ad:NONE.into(),ad_site:ALL.into(),range:"Son 7 gün".into(),start:String::new(),end:String::new(),compare:true,mode:0,excluded_channels:vec!["Direct".into(),"Unassigned".into()],remember:false,reuse_python:true,confirmed_mapping:None,theme_dark:false,output_dir:None}}
 }
 impl Settings{
     pub fn load(dir:&Path)->(Self,Option<String>){
@@ -46,3 +46,16 @@ pub fn data_dir()->PathBuf{
 }
 #[cfg(test)]
 mod tests{use super::*;#[test]fn defaults_and_python_compat(){let s:Settings=serde_json::from_str(r#"{"prop":"Test (123)","mode":2,"compare":false}"#).unwrap();assert_eq!(s.prop,"Test (123)");assert_eq!(s.mode,2);assert!(!s.compare);assert_eq!(s.excluded_channels.len(),2);}}
+
+pub fn effective_channels(channels:&[String])->Vec<String>{
+    if channels.is_empty(){vec!["Direct".into(),"Unassigned".into()]}else{channels.to_vec()}
+}
+#[cfg(test)]
+mod preferences_tests{
+ use super::*;
+ #[test]fn prefs_roundtrip_no_python_overwrite(){
+    let d=tempfile::tempdir().unwrap();let path=d.path();fs::write(path.join("ayarlar.json"),"{}").unwrap();
+    let mut s=Settings::default();s.theme_dark=true;s.output_dir=Some("C:/Raporlar".into());s.save(path).unwrap();
+    assert_eq!(Settings::load(path).0,s);assert_eq!(fs::read_to_string(path.join("ayarlar.json")).unwrap(),"{}");
+ }
+}

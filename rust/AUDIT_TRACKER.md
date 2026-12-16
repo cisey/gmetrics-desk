@@ -8,21 +8,21 @@ Durumlar: açık, uygulama kısmi, test bekliyor, doğrulandı. Doğrulandı yal
 | ID | Önem | Bulgu | Durum | Kabul / kalan |
 |---|---|---|---|---|
 | GMD-01 | Yüksek | Ölçülmemiş gelir/sayım sıfır | CI geçti, dış kabul açık | Gerçek sıfır -100%, eksik boş, günlük ayrım ve normal özet; kısmi kalite metadata GMD-04 ile |
-| GMD-02 | Yüksek | Yanlış otomatik eşleme ve birleşik kapsam | Uygulama kısmi, CI bekliyor | Tam kimlik, öneri ve açık onay; yanlış/tüm hesapta RPM yok |
-| GMD-03 | Yüksek | Para birimi/saat dilimi | Uygulama kısmi, CI bekliyor | GA/AD metadata, görünür birim, farklı dilimde RPM yok |
+| GMD-02 | Yüksek | Yanlış otomatik eşleme ve birleşik kapsam | CI geçti, dış kabul açık | Tam kimlik, öneri ve açık onay; yanlış/tüm hesapta RPM yok |
+| GMD-03 | Yüksek | Para birimi/saat dilimi | CI geçti, dış kabul açık | GA/AD metadata, görünür birim, farklı dilimde RPM yok |
 | GMD-04 | Yüksek | Şema ve kısmi veri | Uygulama kısmi | Üretim başlık ve tarih alanı kontrolü eklendi; metadata, boş neden, tipler, kalite ve kaynak listesi hâlâ açık |
 | GMD-05 | Orta | Tarih/SC kesinleşme | Uygulama kısmi | PT ve gerçek kapsam; taze veri/boş tarih |
 | GMD-06 | Orta | Kota/sayfalama/başarısız tekrar | Uygulama kısmi | GA değişen toplam kontrolü; retry, limit, cache ve taşıyıcı testleri açık |
 | GMD-07 | Yüksek | İptal gecikmesi/son rapor | Uygulama kısmi | Son rapor kontrolü ve test eklendi; ağ ve OAuth iptal, gecikme ölçümü açık |
-| GMD-08 | Orta | Oturum kaynağı/hesap değişimi | Açık | Ayrı giriş, kasa silme/Google izni, kısmi kapsam |
-| GMD-09 | Orta | CSV/Markdown enjeksiyon | Açık | Geniş karakterler, güvenli Markdown, Excel |
-| GMD-10 | Orta | Görünen sıra dışa aktarımda yok | Açık | Sıra, 200 sınırı, Türkçe karşılaştırma |
-| GMD-11 | Orta | Tema/yol/DPI | Açık | Kalıcı tercihler, Windows GUI, ölçüm |
+| GMD-08 | Orta | Oturum kaynağı/hesap değişimi | Uygulama kısmi, CI bekliyor | Ayrı giriş, kasa silme/Google izni, kısmi kapsam |
+| GMD-09 | Orta | CSV/Markdown enjeksiyon | Uygulama kısmi, CI bekliyor | Geniş karakterler, güvenli Markdown, Excel |
+| GMD-10 | Orta | Görünen sıra dışa aktarımda yok | Uygulama kısmi, CI bekliyor | Sıra, 200 sınırı, Türkçe karşılaştırma |
+| GMD-11 | Orta | Tema/yol/DPI | Uygulama kısmi, CI bekliyor | Kalıcı tercihler, Windows GUI, ölçüm |
 | GMD-12 | Yüksek | Zayıf fixture/mutasyon | Uygulama kısmi | 111/112/211/212 regresyonu eklendi; mutasyonun CI'da kırılması, gerçek parser→tablo→çıktı zincirleri açık |
 | GMD-13 | Orta | Temiz Windows/runtime/tekrar üretim | Açık | Runtime belgesi, sabit zincir, fiziksel Windows |
 | GMD-14 | Orta | Format/Clippy/PR kapısı | Açık | Uyarı bastırmadan düzeltme, PR CI |
-| GMD-15 | Orta | Atomik çıktı ve kimlik hijyeni | Açık | Geçici dosya, paket izin listesi, disk hata testleri |
-| GMD-16 | Düşük | Kanal filtresi etiketi | Açık | Gerçek kanal listesi ve profil |
+| GMD-15 | Orta | Atomik çıktı ve kimlik hijyeni | Uygulama kısmi, CI bekliyor | Geçici dosya, paket izin listesi, disk hata testleri |
+| GMD-16 | Düşük | Kanal filtresi etiketi | Uygulama kısmi, CI bekliyor | Gerçek kanal listesi ve profil |
 | GMD-17 | Düşük | Bağımlılık bakım uyarıları | Açık | chrono/paste/ttf-parser ters bağımlılık ve bakım planı |
 
 ## Değişiklik 1
@@ -33,3 +33,6 @@ acfbab5 için Windows kilitli test, release, self-test, paket ve Python CI başa
 
 ## Değişiklik 3
 GMD-06/07: ortak iptal işareti, her API isteği ve yeniden deneme öncesi/sonrası kontrol, 12 saniye HTTP timeout (5 saniye connect), 250 istek tavanı, 429/500/502/503/504 ve geçici ağ hatalarında en fazla iki retry, Retry-After 10 saniyeden uzunsa yeniden deneme yok, tek 401 yenileme. OAuth callback döngüsünde iptal, giriş durdurma düğmesi. Çalışan blocking HTTP isteği anında kesilemez; fiziksel gecikme ölçümü ve OAuth tarayıcı davranışı hâlâ açık. Rapor yayınından önce ve bitişte iptal; başarılı/başarısız günlük alt istekler aynı çekimde ayrı saklanır. Retry politikası, iptal bekleyişi ve başarısız cache fixture'ları eklendi. GMD-12: mevcut testlere dokunmadan yanlış temiz etkileşimli sütun mutasyonu için izole CI deneyi eklendi; önce özgün test başarılı, sonra yanlış kodun aynı testte assertion ile başarısız olması gerekir. Yeni testler bekliyor. Transport fixture'ları, gerçek Windows ölçümü, format/Clippy ve diğer bulgular açık.
+
+## Değişiklik 4
+3789e90 için Windows/Python CI başarılı (44 Rust, 12 Python); cfcc829 CI henüz bitmedi. GMD-08: bağlantı kökeni görünür, yeni tarayıcı girişinde Windows/Python tokenları atlanır, açık hesap seçimi; yerel silme Google izni değildir, resmi Google ayarları bağlantısı. Kısmi OAuth izinleri ve gerçek hesap/kasa testi açık. GMD-09: ASCII/geniş formül başlatıcıları, baştaki görünmez karakterler, Markdown HTML/işaretleme kaçışı; gerçek Excel davranışı henüz açık. GMD-10: satır sıralaması tabloya uygulanır, her raporda ayrı sıralama korunur, CSV ve Markdown aynı düzeni kullanır; Türkçe I/İ ve satır renk metadata testi. GMD-11: tema/çıktı yolu kalıcı; fiziksel DPI, büyük tablo ölçümü açık. GMD-15: geçici dosyaya yaz/sync, persist_noclobber; yarım yazma ve çakışma sentetik testleri; paket izin listesi; gerçek disk ve süreç kesintisi testleri açık. GMD-16: gerçek dışlanan kanal listesi ve bot tespiti olmadığı UI/CSV/Markdown notlarında. Özel/boş filtre testi, gerçek GUI ve CI bekliyor. Mevcut testler silinmedi; yeni değişikliklerin başarılı olduğu henüz iddia edilmiyor.
