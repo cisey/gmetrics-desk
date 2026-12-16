@@ -6,6 +6,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: rust-migration-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   windows:
     runs-on: windows-latest
@@ -15,10 +18,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --all-targets
-      - run: cargo build --release
+      - name: Resolve dependencies
+        run: cargo generate-lockfile
+      - run: cargo test --locked --all-targets
+      - run: cargo build --locked --release
+      - name: Package preview (no credentials)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package | Out-Null
+          Copy-Item target/release/gmetrics-desk.exe package/
+          Copy-Item WINDOWS_TEST.md package/
+          Copy-Item Cargo.lock package/
+          $hash = (Get-FileHash package/gmetrics-desk.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  gmetrics-desk.exe" | Set-Content -Encoding ascii package/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: gmetrics-desk-rust-preview-windows
-          path: rust/target/release/gmetrics-desk.exe
+          path: rust/package/
           if-no-files-found: error

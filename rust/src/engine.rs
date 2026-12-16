@@ -64,11 +64,13 @@ fn execute(client:&mut GoogleClient,r:&Report,s:&Selection,cache:&mut Cache)->Re
     };
     Ok(core::compose(&labels,&specs,&c,p.as_ref(),r.order_dim))
 }
-pub fn fetch(client:&mut GoogleClient,s:&Selection,mut on_result:impl FnMut(ReportResult)){
+pub fn fetch(client:&mut GoogleClient,s:&Selection,mut should_cancel:impl FnMut()->bool,mut on_result:impl FnMut(ReportResult))->bool{
     let mut cache=Cache::default();
     for r in REPORTS.iter().filter(|r|match r.source{Source::Ga=>s.property.is_some(),Source::Search=>s.site.is_some(),Source::Ads=>s.account.is_some(),Source::Combined=>s.property.is_some()&&s.account.is_some()}){
+        if should_cancel(){return false;}
         on_result(ReportResult{report:*r,result:execute(client,r,s,&mut cache)});
     }
+    true
 }
 #[cfg(test)]
 mod tests{use super::*;#[test]fn labels_complete(){for r in REPORTS{for d in r.dims{assert_ne!(dimension(d),*d);}for m in r.metrics{assert_ne!(metric(m).0,*m);}}}#[test]fn daily_split(){let k=vec!["2026-12-01".into()];let c=Rows::from([(k.clone(),vec![8.,3.])]);let b=Rows::from([(k,vec![2.,1.])]);assert_eq!(split_daily_table(&c,&b).rows[0][4],Cell::Number(1.));}}

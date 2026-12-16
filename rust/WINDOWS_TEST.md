@@ -1,0 +1,19 @@
+# GMetrics Desk Rust — Windows önizleme
+
+Bu paket yalnız rust-migration dalından üretilir. Main / Python sürümü korunur.
+
+1. ZIP'i ayrı bir klasöre çıkarın.
+2. gmetrics-desk.exe dosyasını çalıştırın. Paket herhangi bir OAuth bilgisi içermez.
+3. Uygulamadaki kimlik/ayar klasörüne mevcut client_secret.json dosyanızın bulunduğu klasörü yazın.
+4. İsterseniz eski Python tokenını kullanın veya yeni tarayıcı girişi yapın. Oturumu hatırlama isteğe bağlıdır ve Windows Kimlik Bilgisi Yöneticisi kullanılır.
+5. GA4, Search Console, AdSense kaynaklarını seçin. Son 7 gün ve karşılaştırma ile Getir'e basın.
+6. Aynı tarihleri ve filtreleri Python sürümünde seçerek metrikleri karşılaştırın. GA4 tarih/saat dilimi ve AdSense para birimi aynı olmalıdır.
+7. AD+GA, temiz/şüpheli günlük, site eşleştirme, sütun sıralaması, CSV ve Markdown çıktılarını kontrol edin.
+8. Durdur düğmesini, ağ kesintisini, yeniden başlatmayı, kayıtlı oturumu silmeyi kontrol edin.
+9. CSV'yi Excel'de açın; Türkçe karakterler, sayılar ve ayraçların doğru olduğunu doğrulayın.
+
+SHA256SUMS.txt yürütülebilir dosyanın kontrol toplamını içerir. PowerShell: Get-FileHash .\gmetrics-desk.exe -Algorithm SHA256
+
+İmzalanmamış geliştirme derlemesidir. Windows uyarısı çıkarsa dosya kaynağını ve hash değerini kontrol edin. Güvenlik yazılımını kapatmayın.
+
+Henüz gerçek Google hesabı ile doğrulanmamıştır; onaydan önce main ile birleştirmeyin. Raporları veya kimlik bilgilerini GitHub'a yüklemeyin.

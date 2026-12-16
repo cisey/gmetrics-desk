@@ -13,9 +13,14 @@ pub fn mode_filter(mode:u8, channels:&[String])->Option<Value>{
 pub fn ga_body(dims:&[&str],mets:&[&str],rng:Range,prev:Option<Range>,mode:u8,channels:&[String],order_dim:bool)->Value {
     let mut ranges=vec![json!({"startDate":rng.0.to_string(),"endDate":rng.1.to_string(),"name":"cur"})];
     if let Some(p)=prev {ranges.push(json!({"startDate":p.0.to_string(),"endDate":p.1.to_string(),"name":"prev"}));}
-    let mut v=json!({"dateRanges":ranges,"dimensions":dims.iter().map(|d|json!({"name":d})).collect::<Vec<_>>(),"metrics":mets.iter().map(|m|json!({"name":m})).collect::<Vec<_>>(),"limit":if prev.is_some(){10000}else{5000}});
+    let mut v=json!({"dateRanges":ranges,"dimensions":dims.iter().map(|d|json!({"name":d})).collect::<Vec<_>>(),"metrics":mets.iter().map(|m|json!({"name":m})).collect::<Vec<_>>(),"limit":if prev.is_some(){"10000"}else{"5000"}});
     if let Some(f)=mode_filter(mode,channels){v["dimensionFilter"]=f;}
-    if let Some(dim)=dims.first(){if order_dim{v["orderBys"]=json!([{"dimension":{"dimensionName":dim}}]);}else if let Some(m)=mets.first(){v["orderBys"]=json!([{"metric":{"metricName":m},"desc":true}]);}}
+    if !dims.is_empty(){
+        let mut order=vec![];
+        if !order_dim{if let Some(m)=mets.first(){order.push(json!({"metric":{"metricName":m},"desc":true}));}}
+        for dim in dims{order.push(json!({"dimension":{"dimensionName":dim}}));}
+        v["orderBys"]=json!(order);
+    }
     v
 }
 fn list(v:&Value)->&[Value]{v.as_array().map(Vec::as_slice).unwrap_or(&[])}

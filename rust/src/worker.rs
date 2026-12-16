@@ -1,11 +1,12 @@
 use crate::{client::{GoogleClient,Resources},engine::{self,Selection,ReportResult}};
-use std::{path::PathBuf,sync::mpsc::{self,Receiver,Sender},thread};
+use std::{path::PathBuf,sync::{mpsc::{self,Receiver,Sender},Arc,atomic::{AtomicBool,Ordering}},thread};
 pub enum Command{Connect{dir:PathBuf,remember:bool,reuse_python:bool},Fetch(Selection),Disconnect}
-pub enum Event{Connected(Resources),Report(ReportResult),Finished,Failed(String),Disconnected}
-pub struct Worker{pub commands:Sender<Command>,pub events:Receiver<Event>}
+pub enum Event{Connected(Resources),Report(ReportResult),Finished{complete:bool},Failed(String),Disconnected}
+pub struct Worker{pub commands:Sender<Command>,pub events:Receiver<Event>,cancel:Arc<AtomicBool>}
 impl Worker{
     pub fn start()->Self{
         let (commands,rx)=mpsc::channel();let (tx,events)=mpsc::channel();
+        let cancel=Arc::new(AtomicBool::new(false));let cancelled=Arc::clone(&cancel);
         thread::spawn(move||{
             let mut client=None;
             for cmd in rx{
@@ -18,14 +19,17 @@ impl Worker{
                     }
                     Command::Fetch(selection)=>{
                         if let Some(c)=client.as_mut(){
-                            engine::fetch(c,&selection,|r|{let _=tx.send(Event::Report(r));});
-                            if tx.send(Event::Finished).is_err(){break;}
+                            let complete=engine::fetch(c,&selection,||cancelled.load(Ordering::Acquire),|r|{let _=tx.send(Event::Report(r));});
+                            if tx.send(Event::Finished{complete}).is_err(){break;}
                         }else if tx.send(Event::Failed("Önce Google hesabına bağlanın".into())).is_err(){break;}
                     }
                     Command::Disconnect=>{client=None;if tx.send(Event::Disconnected).is_err(){break;}}
                 }
             }
         });
-        Self{commands,events}
+        Self{commands,events,cancel}
     }
+    pub fn reset_cancel(&self){self.cancel.store(false,Ordering::Release);}
+    pub fn cancel(&self){self.cancel.store(true,Ordering::Release);}
 }
+impl Drop for Worker{fn drop(&mut self){self.cancel();}}

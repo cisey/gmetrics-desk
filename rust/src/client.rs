@@ -67,13 +67,23 @@ impl GoogleClient{
     }
     pub fn ga(&mut self,prop:&str,r:&Report,range:Range,prev:Option<Range>,mode:u8,channels:&[String])->Result<(Rows,Option<Rows>),String>{
         resource(prop,"properties/")?;
-        let body=google::ga_body(r.dims,r.metrics,range,prev,mode,channels,r.order_dim);
-        let req=self.http.post(format!("{GA}/{prop}:runReport")).json(&body);
-        let v=self.send(req)?;
-        let parsed=google::parse_ga(&v,r.dims,prev.is_some())?;
-        if parsed.0.values().chain(parsed.1.iter().flat_map(|p|p.values())).any(|v|v.len()!=r.metrics.len()){return Err("GA4 metrik sayısı uyuşmuyor".into());}
-        if v["rowCount"].as_u64().unwrap_or(0)>array(&v,"rows").len() as u64{return Err("GA4 raporu satır sınırını aştı; daha kısa dönem seçin".into());}
-        Ok(parsed)
+        let mut body=google::ga_body(r.dims,r.metrics,range,prev,mode,channels,r.order_dim);
+        let mut current=Rows::new();let mut previous=prev.map(|_|Rows::new());let mut offset=0usize;
+        for _ in 0..20{
+            body["offset"]=serde_json::json!(offset.to_string());
+            let req=self.http.post(format!("{GA}/{prop}:runReport")).json(&body);
+            let v=self.send(req)?;
+            let parsed=google::parse_ga(&v,r.dims,prev.is_some())?;
+            if parsed.0.values().chain(parsed.1.iter().flat_map(|p|p.values())).any(|v|v.len()!=r.metrics.len()){return Err("GA4 metrik sayısı uyuşmuyor".into());}
+            let count=array(&v,"rows").len();let total=v["rowCount"].as_u64().or_else(||v["rowCount"].as_str()?.parse().ok()).unwrap_or(count as u64);
+            if parsed.0.len()+parsed.1.as_ref().map_or(0,Rows::len)!=count{return Err("GA4 yanıtında yinelenen satırlar var".into());}
+            for (k,values) in parsed.0{if current.insert(k,values).is_some(){return Err("GA4 sayfalama sırasında yinelenen satır".into());}}
+            if let (Some(target),Some(page))=(previous.as_mut(),parsed.1){for (k,values) in page{if target.insert(k,values).is_some(){return Err("GA4 karşılaştırma sayfasında yinelenen satır".into());}}}
+            offset+=count;
+            if offset as u64>=total{return Ok((current,previous));}
+            if count==0{return Err("GA4 eksik sayfa döndürdü".into());}
+        }
+        Err("GA4 raporu sayfalama sınırını aştı; daha kısa dönem seçin".into())
     }
     pub fn sc(&mut self,site:&str,r:&Report,range:Range)->Result<Rows,String>{
         let mut body=google::sc_body(r.dims,range);let url=sc_url(site)?;

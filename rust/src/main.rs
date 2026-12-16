@@ -7,14 +7,14 @@ use std::{cmp::Ordering,path::PathBuf,sync::mpsc::TryRecvError,time::Duration};
 struct Desk{
     cfg:Settings,dir:String,out:String,worker:Worker,resources:Resources,connected:bool,busy:Busy,status:String,
     tables:Tables,snapshot:Option<Snapshot>,selected:Option<String>,source:usize,sort:Option<(usize,bool)>,order:Vec<usize>,theme_dark:bool,
-    done:usize,total:usize,worker_alive:bool,
+    done:usize,total:usize,worker_alive:bool,cancel_requested:bool,
 }
 impl Default for Desk{
     fn default()->Self{
         let dir=settings::data_dir();let (mut cfg,warning)=Settings::load(&dir);
         let today=chrono::Local::now().date_naive();let r=core::resolve_range("Son 7 gün","","",today).unwrap_or((today,today));
         if cfg.start.is_empty(){cfg.start=r.0.to_string();}if cfg.end.is_empty(){cfg.end=r.1.to_string();}
-        Self{cfg,dir:dir.display().to_string(),out:dir.join("ciktilar").display().to_string(),worker:Worker::start(),resources:Resources::default(),connected:false,busy:Busy::Idle,status:warning.unwrap_or_else(||"Google hesabına bağlanın.".into()),tables:Tables::new(),snapshot:None,selected:None,source:0,sort:None,order:vec![],theme_dark:false,done:0,total:0,worker_alive:true}
+        Self{cfg,dir:dir.display().to_string(),out:dir.join("ciktilar").display().to_string(),worker:Worker::start(),resources:Resources::default(),connected:false,busy:Busy::Idle,status:warning.unwrap_or_else(||"Google hesabına bağlanın.".into()),tables:Tables::new(),snapshot:None,selected:None,source:0,sort:None,order:vec![],theme_dark:false,done:0,total:0,worker_alive:true,cancel_requested:false}
     }
 }
 fn choice(ui:&mut egui::Ui,id:&str,label:&str,current:&mut String,items:impl IntoIterator<Item=String>)->bool{
@@ -42,7 +42,7 @@ impl Desk{
         loop{match self.worker.events.try_recv(){
             Ok(Event::Connected(r))=>{self.resources=r;self.connected=true;self.validate_choices();self.busy=Busy::Idle;self.status=if self.resources.warnings.is_empty(){"Google bağlantısı hazır.".into()}else{self.resources.warnings.join(" · ")};if let Err(e)=self.cfg.save(&PathBuf::from(&self.dir)){self.status.push_str(&format!(" · {e}"));}}
             Ok(Event::Report(r))=>{let key=export::title(&r.report);let first=self.selected.is_none()&&r.result.is_ok();let refresh=self.selected.as_ref()==Some(&key);self.tables.insert(key.clone(),r.result);self.done+=1;if first{self.selected=Some(key);self.source=match r.report.source{Source::Ga=>0,Source::Search=>1,Source::Ads=>2,Source::Combined=>3};self.sort=None;self.reorder();}else if refresh{self.reorder();}}
-            Ok(Event::Finished)=>{self.busy=Busy::Idle;let failures=self.tables.values().filter(|t|t.is_err()).count();self.status=format!("{} rapor hazır · {} hata",self.tables.len()-failures,failures);}
+            Ok(Event::Finished{complete})=>{self.busy=Busy::Idle;self.cancel_requested=false;if let Some(s)=self.snapshot.as_mut(){s.complete=complete;}let failures=self.tables.values().filter(|t|t.is_err()).count();self.status=format!("{}{} rapor hazır · {} hata",if complete{""}else{"Durduruldu · "},self.tables.len()-failures,failures);}
             Ok(Event::Failed(e))=>{if self.busy==Busy::Connect{self.connected=false;}self.busy=Busy::Idle;self.status=e;}
             Ok(Event::Disconnected)=>{self.connected=false;self.resources=Resources::default();self.busy=Busy::Idle;self.status="Google bağlantısı kapatıldı.".into();}
             Err(TryRecvError::Empty)=>break,
@@ -58,7 +58,8 @@ impl Desk{
         self.total=REPORTS.iter().filter(|r|match r.source{Source::Ga=>s.property.is_some(),Source::Search=>s.site.is_some(),Source::Ads=>s.account.is_some(),Source::Combined=>s.property.is_some()&&s.account.is_some()}).count();
         if self.total==0{self.status="En az bir Google kaynağı seçin.".into();return;}
         self.tables.clear();self.selected=None;self.order.clear();self.sort=None;self.done=0;
-        self.snapshot=Some(Snapshot{settings:self.cfg.clone(),range,previous});
+        self.snapshot=Some(Snapshot{settings:self.cfg.clone(),range,previous,complete:false,expected:self.total});
+        self.worker.reset_cancel();self.cancel_requested=false;
         let warning=self.cfg.save(&PathBuf::from(&self.dir)).err();
         self.status=warning.unwrap_or_else(||"Raporlar getiriliyor…".into());
         self.send(Command::Fetch(s),Busy::Fetch);
@@ -138,7 +139,12 @@ impl eframe::App for Desk{
             });
             match self.range(){Ok((s,e))=>{ui.label(format!("{s} → {e}"));if self.cfg.compare{if let Some((ps,pe))=core::previous((s,e)){ui.small(format!("Önceki dönem: {ps} → {pe}"));}}}Err(e)=>{ui.colored_label(egui::Color32::RED,e);}}
             ui.small("Direct / Unassigned bir kanal önayarıdır; gerçek ziyaretçileri de içerebilir.");
-            if self.busy==Busy::Fetch{ui.add(egui::ProgressBar::new(self.done as f32/self.total.max(1) as f32).text(format!("{} / {}",self.done,self.total)));}
+            if self.busy==Busy::Fetch{
+                ui.horizontal(|ui|{
+                    ui.add(egui::ProgressBar::new(self.done as f32/self.total.max(1) as f32).desired_width(260.).text(format!("{} / {}",self.done,self.total)));
+                    if ui.add_enabled(!self.cancel_requested,egui::Button::new("Durdur")).clicked(){self.worker.cancel();self.cancel_requested=true;self.status="Durdurma istendi; mevcut rapor bitince duracak.".into();}
+                });
+            }
             else if self.busy!=Busy::Idle{ui.spinner();}
         });
         egui::TopBottomPanel::bottom("status").show(ctx,|ui|{

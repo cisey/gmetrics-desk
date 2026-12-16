@@ -35,3 +35,5 @@ Kimlik bilgilerini, ayarları ve rapor çıktılarını Git'e eklemeyin. Python 
 Kaynaklar: https://developers.google.com/identity/protocols/oauth2/native-app ; https://developers.google.com/adsense/management/reference/rest/v2/accounts.reports/generate ; https://developers.google.com/analytics/devguides/config/admin/v1/rest/v1beta/accountSummaries/list
 
 4. Windows Credential Manager ile isteğe bağlı kalıcı oturum, kayıt silme ve Python tokenını kullanmama seçenekleri eklendi. Windows dışı platformlarda yalnız bellekte oturum.
+
+5. GA4 sınırlı sayfalama ve yinelenen satır tespiti; raporlar arasında iptal ve kısmi Markdown etiketi; Windows önizleme paketi (EXE, SHA256, Cargo.lock, kabul testi belgesi). CI lock dosyası üretip kilitli derler; depo lock dosyası henüz eklenmedi. Gerçek Google hesabı, Windows kimlik deposu ve güncel derleme doğrulanmadan bitmiş kabul edilmez.

@@ -3,7 +3,7 @@ use std::{collections::BTreeMap,fs::{self,OpenOptions},io::Write,path::{Path,Pat
 pub type Tables=BTreeMap<String,Result<Table,String>>;
 pub fn title(r:&Report)->String{match r.source{Source::Ga=>format!("GA · {}",r.name),Source::Search=>format!("SC · {}",r.name),Source::Ads=>format!("AD · {}",r.name),Source::Combined=>r.name.into()}}
 #[derive(Clone)]
-pub struct Snapshot{pub settings:Settings,pub range:Range,pub previous:Option<Range>}
+pub struct Snapshot{pub settings:Settings,pub range:Range,pub previous:Option<Range>,pub complete:bool,pub expected:usize}
 fn safe(s:&str)->String{
     let mut out:String=s.chars().map(|c|if c.is_control()||"<>:\"/\\|?*".contains(c){'_'}else{c}).take(100).collect();
     out=out.trim_matches([' ','.']).to_owned();
@@ -17,6 +17,7 @@ pub fn markdown(tables:&Tables,s:&Snapshot)->String{
     let cfg=&s.settings;
     let mut out=format!("# Analytics + Search Console raporu\n\n- Analytics sitesi: {}\n- Search Console sitesi: {}\n- AdSense hesabı: {}\n- AdSense sitesi: {}\n- Analytics trafik filtresi: {}\n- Dönem: {} → {}\n",esc(&cfg.prop),esc(&cfg.site),esc(&cfg.ad),esc(&cfg.ad_site),crate::settings::MODES.get(cfg.mode).unwrap_or(&"Tümü"),s.range.0,s.range.1);
     if let Some((a,b))=s.previous{out.push_str(&format!("- Karşılaştırma dönemi: {a} → {b}\n"));}
+    out.push_str(&format!("- Rapor durumu: {} / {} sonuç{}\n",tables.len(),s.expected,if s.complete{""}else{" (kısmi / durduruldu)"}));
     out.push_str("- Not: Her tabloda en fazla ilk 200 satır var.\n");
     for r in crate::reports::REPORTS{let name=title(r);if let Some(t)=tables.get(&name){out.push_str(&format!("\n## {name}\n\n"));match t{Ok(t)=>out.push_str(&core::markdown_table(t,200)),Err(e)=>out.push_str(&format!("Hata: {}\n",esc(e)))}}}
     out
