@@ -519,7 +519,8 @@ pub fn sc_coverage(rows: Option<&Rows>, range: Range) -> crate::quality::Metadat
     };
     let Some(rows) = rows else {
         meta.partial = true;
-        meta.notes.push("Kesinleşmiş gün kontrolü başarısız; veri kapsamı bilinmiyor.".into());
+        meta.notes
+            .push("Kesinleşmiş gün kontrolü başarısız; veri kapsamı bilinmiyor.".into());
         return meta;
     };
     let dates: Vec<_> = rows
@@ -532,13 +533,17 @@ pub fn sc_coverage(rows: Option<&Rows>, range: Range) -> crate::quality::Metadat
         .filter(|d| **d >= range.0 && **d <= range.1)
         .count();
     if let (Some(first), Some(last)) = (dates.iter().min(), dates.iter().max()) {
-        meta.notes.push(format!("Gözlenen kesinleşmiş günler: {first} → {last}; {observed}/{expected} gün."));
+        meta.notes.push(format!(
+            "Gözlenen kesinleşmiş günler: {first} → {last}; {observed}/{expected} gün."
+        ));
     } else {
-        meta.notes.push("Kesinleşmiş günlük satır gözlenmedi.".into());
+        meta.notes
+            .push("Kesinleşmiş günlük satır gözlenmedi.".into());
     }
     if observed as i64 != expected || observed != dates.len() || dates.len() != rows.len() {
         meta.partial = true;
-        meta.notes.push("Gün kapsamı belirsiz: trafik olmayan günler de satır döndürmeyebilir.".into());
+        meta.notes
+            .push("Gün kapsamı belirsiz: trafik olmayan günler de satır döndürmeyebilir.".into());
     }
     meta
 }
@@ -558,7 +563,9 @@ mod sc_coverage_tests {
         assert!(partial.partial);
         assert!(partial.notes.iter().any(|s| s.contains("2/3 gün")));
         assert!(sc_coverage(None, range).partial);
-        assert!(!sc_coverage(Some(&rows), (range.0, range.0)).notes.is_empty());
+        assert!(!sc_coverage(Some(&rows), (range.0, range.0))
+            .notes
+            .is_empty());
         let mut full = rows;
         full.insert(vec!["2026-12-02".into()], vec![0., 0., 0., 0.]);
         assert!(!sc_coverage(Some(&full), range).partial);

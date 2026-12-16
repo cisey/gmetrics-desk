@@ -414,7 +414,8 @@ impl GoogleClient {
         };
         if rows.is_empty() {
             meta.partial = true;
-            meta.notes.push("Search Console ölçülmüş satır döndürmedi".into());
+            meta.notes
+                .push("Search Console ölçülmüş satır döndürmedi".into());
         }
         self.metadata.insert(meta_key(r, range, 0), meta);
         Ok(rows)
