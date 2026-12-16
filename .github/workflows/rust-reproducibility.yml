@@ -2,7 +2,7 @@ name: Rust clean Windows build comparison
 on:
   push:
     branches: [rust-migration]
-    paths: ['.github/workflows/rust-reproducibility.yml', 'rust/Cargo.lock', 'rust/Cargo.toml']
+    paths: ['.github/workflows/rust-reproducibility.yml', 'rust/Cargo.lock', 'rust/Cargo.toml', 'rust/tests/compare_builds.py', 'rust/tests/test_compare_builds.py']
   workflow_dispatch:
 permissions:
   contents: read
@@ -38,6 +38,7 @@ jobs:
             $p = Start-Process -FilePath $exe -ArgumentList '--self-test' -Wait -PassThru
             if ($p.ExitCode -ne 0) { throw "Clean build $i self-test failed" }
             $hashes += (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLower()
+            Copy-Item -LiteralPath $exe -Destination (Join-Path $evidence "build-$i.exe")
           }
           $equal = $hashes[0] -eq $hashes[1]
           $report = [ordered]@{
@@ -53,8 +54,15 @@ jobs:
           }
           $report | ConvertTo-Json | Tee-Object -FilePath (Join-Path $evidence 'clean-build-comparison.json')
           if (!$equal) { Write-Warning "Clean EXE hashes differ. Reproducibility not established." }
+          python tests/test_compare_builds.py
+          if ($LASTEXITCODE -ne 0) { throw "PE evidence tests failed" }
+          python tests/compare_builds.py (Join-Path $evidence 'build-1.exe') (Join-Path $evidence 'build-2.exe') --output (Join-Path $evidence 'pe-differences.json')
+          if ($LASTEXITCODE -ne 0) { throw "PE diagnostics failed" }
+          Remove-Item (Join-Path $evidence 'build-1.exe'), (Join-Path $evidence 'build-2.exe') -Force
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: clean-windows-build-evidence
-          path: ${{ runner.temp }}/gmetrics-build-evidence/clean-build-comparison.json
+          path: |
+            ${{ runner.temp }}/gmetrics-build-evidence/clean-build-comparison.json
+            ${{ runner.temp }}/gmetrics-build-evidence/pe-differences.json
           if-no-files-found: error
