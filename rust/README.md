@@ -76,3 +76,7 @@ Denetim 5: GMD-13/14/17 — sabit Rust sürümü, CI action SHA'ları, Windows r
 33 raporun tanım eşdeğerliği için `python rust/tests/check_inventory.py` çalıştırılabilir (Python ve Rust geliştirme araçları gerekir). Derlenmiş Rust tanımları ile Python config ve günlük özel raporun gerçek metrik override'ı karşılaştırılır. Bu, canlı Google değerlerinin eşitliği anlamına gelmez.
 
 2282ad5: 84 Rust, 12 temel Python, 5 paket doğrulama testi, 4 mutasyon, 33/33 tanım karşılaştırması, strict kalite ve Windows paket başarılı. İki temiz EXE'nin 24 baytlık farkı COFF/debug metadata'sında gözlendi. Deterministik MSVC link ayarı eklendi ve ham EXE eşitliği yeni temiz build işinde zorunlu; sonuç henüz doğrulanmadı.
+
+## Güncel Windows kabul adayı
+
+[93e88f1 kabul adayı, paket ve doğrulama kanıtı](RC_ACCEPTANCE.md). Bütün normal CI ve aynı ortamda iki temiz EXE karşılaştırması başarılı. Fiziksel kullanıcı kabulü ve açık bağımlılık bakım uyarıları devam ediyor; ayrı derleme işleri arası eşitlik kanıtlanmadı. Main'e birleştirme yok.
