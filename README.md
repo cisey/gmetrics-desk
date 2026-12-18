@@ -1,5 +1,7 @@
 # 📊 GMetrics Desk
 
+**Kod lisansı:** [MIT](LICENSE), yalnızca `cisey` tarafından yazılan özgün kodu kapsar. Üçüncü taraf bağımlılıklar, Google hizmetleri ve rapor verileri kendi koşullarına tabidir.
+
 [![Python](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6.svg)](https://www.python.org/)
 
